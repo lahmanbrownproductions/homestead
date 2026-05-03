@@ -46,6 +46,13 @@ export type SurvivalStats = {
 
 export type Season = "late-summer" | "autumn" | "winter" | "spring";
 
+export type WeatherKind = "clear" | "rain" | "snow";
+
+export type WeatherState = {
+  kind: WeatherKind;
+  intensity: number;
+};
+
 export type TimeState = {
   elapsedSeconds: number;
   day: number;
@@ -54,6 +61,7 @@ export type TimeState = {
   hour: number;
   temperatureF: number;
   daylight: number;
+  weather: WeatherState;
 };
 
 export type TreeEntity = {

@@ -44,21 +44,24 @@ export function createWorldLights(): WorldLights {
       const daylight = THREE.MathUtils.clamp(time.daylight, 0, 1);
       const visualDaylight = THREE.MathUtils.smoothstep(daylight, 0.08, 1);
       const night = 1 - visualDaylight;
+      const weatherDim = time.weather.kind === "clear" ? 0 : time.weather.intensity * (time.weather.kind === "snow" ? 0.22 : 0.34);
 
-      hemisphere.intensity = THREE.MathUtils.lerp(0.95, 2.4, visualDaylight);
-      sun.intensity = THREE.MathUtils.lerp(0.32, 3.2, visualDaylight);
+      hemisphere.intensity = THREE.MathUtils.lerp(0.95, 2.4, visualDaylight) * (1 - weatherDim * 0.55);
+      sun.intensity = THREE.MathUtils.lerp(0.32, 3.2, visualDaylight) * (1 - weatherDim);
       sun.color.copy(nightSun).lerp(daySun, visualDaylight);
       sun.position.copy(calculateSunPosition(time.hour, visualDaylight));
       sun.castShadow = visualDaylight > 0.16;
 
-      const sky = nightSky.clone().lerp(daySky, visualDaylight);
-      const fog = nightFog.clone().lerp(dayFog, visualDaylight);
+      const weatherSky = time.weather.kind === "snow" ? new THREE.Color("#bccbd0") : new THREE.Color("#536063");
+      const weatherFog = time.weather.kind === "snow" ? new THREE.Color("#d5dee0") : new THREE.Color("#465456");
+      const sky = nightSky.clone().lerp(daySky, visualDaylight).lerp(weatherSky, weatherDim);
+      const fog = nightFog.clone().lerp(dayFog, visualDaylight).lerp(weatherFog, weatherDim);
       scene.background = sky;
 
       if (scene.fog instanceof THREE.Fog) {
         scene.fog.color.copy(fog);
-        scene.fog.near = THREE.MathUtils.lerp(18, 22, visualDaylight);
-        scene.fog.far = THREE.MathUtils.lerp(42, 54, visualDaylight);
+        scene.fog.near = THREE.MathUtils.lerp(18, 22, visualDaylight) - weatherDim * 8;
+        scene.fog.far = THREE.MathUtils.lerp(42, 54, visualDaylight) - weatherDim * 18;
       }
 
       group.position.y = night * -0.75;

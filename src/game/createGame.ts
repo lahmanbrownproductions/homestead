@@ -1,6 +1,6 @@
 import { createStartingMap } from "./content/mapFactory";
 import { getBuildingDefinition } from "./content/buildings";
-import type { AnimalEntity, BuildingId, CampfireStructure, FarmPlotStructure, GameState, InventoryItem, InventoryState, RabbitTrapStructure, Season, StockpileStructure, Structure, TimeState } from "./types";
+import type { AnimalEntity, BuildingId, CampfireStructure, FarmPlotStructure, GameState, InventoryItem, InventoryState, RabbitTrapStructure, Season, StockpileStructure, Structure, TimeState, WeatherState } from "./types";
 
 export type HomesteadGame = {
   state: GameState;
@@ -1125,6 +1125,7 @@ function createTimeState(elapsedSeconds: number): TimeState {
   const hour = dayProgress * 24;
   const daylight = calculateDaylight(hour);
   const temperatureF = calculateTemperature(season, hour, daylight);
+  const weather = calculateWeather(dayIndex, dayProgress, season, temperatureF);
 
   return {
     elapsedSeconds,
@@ -1134,6 +1135,35 @@ function createTimeState(elapsedSeconds: number): TimeState {
     hour,
     temperatureF,
     daylight,
+    weather,
+  };
+}
+
+function calculateWeather(dayIndex: number, dayProgress: number, season: Season, temperatureF: number): WeatherState {
+  const stormSeed = hash01(dayIndex + 17, dayIndex * 3.7 + 11);
+  const stormWindowStart = 0.18 + hash01(dayIndex + 3.1, dayIndex + 9.4) * 0.48;
+  const stormDuration = 0.18 + hash01(dayIndex + 6.8, dayIndex + 2.2) * 0.2;
+  const stormProgress = Math.abs(dayProgress - stormWindowStart) / stormDuration;
+  const stormEnvelope = clamp(1 - stormProgress, 0, 1);
+  const stormStrength = smoothstep(0.06, 1, stormEnvelope) * (0.58 + hash01(dayIndex + 22, dayIndex - 4) * 0.42);
+  const stormChanceBySeason: Record<Season, number> = {
+    "late-summer": 0.36,
+    autumn: 0.52,
+    winter: 0.62,
+    spring: 0.48,
+  };
+
+  if (stormSeed > stormChanceBySeason[season] || stormStrength <= 0.02) {
+    return {
+      kind: "clear",
+      intensity: 0,
+    };
+  }
+
+  const coldEnoughForSnow = temperatureF <= 34 || season === "winter";
+  return {
+    kind: coldEnoughForSnow ? "snow" : "rain",
+    intensity: stormStrength,
   };
 }
 
@@ -1192,11 +1222,16 @@ function updateSurvival(
   const wellFedBonus = survival.saturation > 0 || hungerRatio >= 0.95 ? 0.48 : hungerRatio >= 0.8 ? 0.16 : 0;
   const foodReserveBonus = getTotalFoodCount(state) > 0 ? 0.22 : 0;
   const shelterStaminaBonus = shelterComfort && !isMoving && !isWorking ? 0.34 : 0;
-  const staminaRecoveryFactor = 0.1 + foodRecoveryFactor + warmthRatio * 0.2 + wellFedBonus + foodReserveBonus + shelterStaminaBonus;
+  const weatherFatiguePenalty = calculateWeatherFatiguePenalty(state.time.weather);
+  const staminaRecoveryFactor = Math.max(
+    0.04,
+    0.1 + foodRecoveryFactor + warmthRatio * 0.2 + wellFedBonus + foodReserveBonus + shelterStaminaBonus - weatherFatiguePenalty * 0.28,
+  );
   const staminaRecoveryRate = isMoving ? 1.55 : 2.75;
+  const weatherStaminaDrain = weatherFatiguePenalty * (isMoving || isWorking ? 1.25 : 0.25);
   const staminaDelta = isSprinting
     ? -calculateSprintStaminaCost(state) * deltaSeconds
-    : staminaRecoveryRate * staminaRecoveryFactor * deltaSeconds;
+    : (staminaRecoveryRate * staminaRecoveryFactor - weatherStaminaDrain) * deltaSeconds;
 
   survival.hunger = clamp(survival.hunger - hungerDrain, 0, survival.maxHunger);
   survival.saturation = clamp(survival.saturation - saturationDrain, 0, survival.maxSaturation);
@@ -1343,8 +1378,20 @@ function compactInventory(inventory: InventoryState): void {
 function calculateTargetWarmth(state: GameState): number {
   const daylightBonus = state.time.daylight * 10;
   const fireBonus = getNearbyFireWarmthBonus(state);
-  const effectiveTemperature = state.time.temperatureF + daylightBonus;
+  const effectiveTemperature = state.time.temperatureF + daylightBonus - calculateWeatherColdPenalty(state.time.weather);
   return clamp(((effectiveTemperature - COMFORT_LOW_F) / (COMFORT_HIGH_F - COMFORT_LOW_F)) * 100 + fireBonus, 0, 100);
+}
+
+function calculateWeatherColdPenalty(weather: WeatherState): number {
+  if (weather.kind === "rain") {
+    return 8 + weather.intensity * 14;
+  }
+
+  if (weather.kind === "snow") {
+    return 12 + weather.intensity * 18;
+  }
+
+  return 0;
 }
 
 function getNearbyFireWarmthBonus(state: GameState): number {
@@ -1380,7 +1427,8 @@ function calculateSprintStaminaCost(state: GameState): number {
   const coldPenalty = clamp((62 - state.survival.warmth) / 62, 0, 1) * 4.2;
   const hungerPenalty = clamp((45 - state.survival.hunger) / 45, 0, 1) * 1.8;
   const carryPenalty = calculateInventoryFillRatio(state.inventory) * 1.2;
-  return SPRINT_STAMINA_PER_SECOND + coldPenalty + hungerPenalty + carryPenalty;
+  const weatherPenalty = calculateWeatherFatiguePenalty(state.time.weather) * 2.2;
+  return SPRINT_STAMINA_PER_SECOND + coldPenalty + hungerPenalty + carryPenalty + weatherPenalty;
 }
 
 function createInventorySlots(count: number): InventoryState["slots"] {
@@ -1405,7 +1453,20 @@ function calculateWorkSpeedFactor(state: GameState): number {
   const coldPenalty = clamp((58 - state.survival.warmth) / 58, 0, 0.55);
   const hungerPenalty = clamp((45 - state.survival.hunger) / 45, 0, 0.35);
   const staminaPenalty = clamp((25 - state.survival.stamina) / 25, 0, 0.45);
-  return clamp(1 - coldPenalty - hungerPenalty - staminaPenalty, 0.25, 1);
+  const weatherPenalty = calculateWeatherFatiguePenalty(state.time.weather) * 0.18;
+  return clamp(1 - coldPenalty - hungerPenalty - staminaPenalty - weatherPenalty, 0.25, 1);
+}
+
+function calculateWeatherFatiguePenalty(weather: WeatherState): number {
+  if (weather.kind === "rain") {
+    return 0.45 + weather.intensity * 0.55;
+  }
+
+  if (weather.kind === "snow") {
+    return 0.65 + weather.intensity * 0.7;
+  }
+
+  return 0;
 }
 
 function getStockpiles(state: GameState): StockpileStructure[] {

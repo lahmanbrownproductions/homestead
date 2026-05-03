@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import type { ActiveInteraction, AnimalEntity, BerryBushEntity, CampfireStructure, FarmPlotStructure, LeanToStructure, RabbitTrapStructure, StockpileStructure, StoneEntity, Structure, TreeEntity, WorldState } from "../../game/types";
+import type { ActiveInteraction, AnimalEntity, BerryBushEntity, CampfireStructure, FarmPlotStructure, LeanToStructure, PlayerState, RabbitTrapStructure, StockpileStructure, StoneEntity, Structure, TimeState, TreeEntity, WorldState } from "../../game/types";
 import type { WorldMaterials } from "../materials/worldMaterials";
 
 export type WorldView = {
@@ -13,6 +13,8 @@ export type WorldView = {
       canPlace: boolean;
     },
     interaction: ActiveInteraction,
+    time: TimeState,
+    player: PlayerState,
   ): void;
 };
 
@@ -29,9 +31,12 @@ export function createWorld(world: WorldState, structures: Structure[], material
   const interactionMarker = createInteractionMarker(materials);
   const buildGhost = createBuildGhost(materials);
   const tileGrid = createTileGrid(world, materials);
+  const snowCover = createSnowCover(world);
+  const weatherView = createWeatherView();
 
   group.add(createGround(world, materials));
   group.add(createWater(world, materials));
+  group.add(snowCover);
   group.add(tileGrid);
 
   for (const tree of world.trees) {
@@ -64,10 +69,15 @@ export function createWorld(world: WorldState, structures: Structure[], material
 
   group.add(buildGhost.group);
   group.add(interactionMarker.group);
+  group.add(weatherView.group);
 
   return {
     group,
-    sync(nextWorld, nextStructures, buildMode, interaction) {
+    sync(nextWorld, nextStructures, buildMode, interaction, time, player) {
+      syncSeasonMaterials(materials, time);
+      syncSnowCover(snowCover, time);
+      syncWeatherView(weatherView, time, player);
+
       for (const tree of nextWorld.trees) {
         const treeMesh = treeMeshes.get(tree.id);
 
@@ -141,6 +151,178 @@ export function createWorld(world: WorldState, structures: Structure[], material
       syncInteractionMarker(interactionMarker, interaction, materials);
     },
   };
+}
+
+type WeatherView = {
+  group: THREE.Group;
+  rain: THREE.Points;
+  snow: THREE.Points;
+  rainMaterial: THREE.PointsMaterial;
+  snowMaterial: THREE.PointsMaterial;
+};
+
+const seasonPalettes = {
+  "late-summer": {
+    ground: "#64763e",
+    forestCanopy: "#2f5429",
+    pineCanopy: "#1f3e27",
+    berryLeaves: "#5b7837",
+    dryGrass: "#a1813f",
+    leafLitter: "#8a5d2e",
+    water: "#315f6b",
+  },
+  autumn: {
+    ground: "#74683c",
+    forestCanopy: "#a65327",
+    pineCanopy: "#27442d",
+    berryLeaves: "#7c6b31",
+    dryGrass: "#b17738",
+    leafLitter: "#a74824",
+    water: "#2f5360",
+  },
+  winter: {
+    ground: "#aeb8a4",
+    forestCanopy: "#9aa18d",
+    pineCanopy: "#647a6e",
+    berryLeaves: "#8b9282",
+    dryGrass: "#c7c0a6",
+    leafLitter: "#8f806f",
+    water: "#496e78",
+  },
+  spring: {
+    ground: "#617842",
+    forestCanopy: "#3f6c35",
+    pineCanopy: "#24482d",
+    berryLeaves: "#668941",
+    dryGrass: "#a99346",
+    leafLitter: "#7d6037",
+    water: "#356b73",
+  },
+} satisfies Record<TimeState["season"], Record<string, string>>;
+
+function syncSeasonMaterials(materials: WorldMaterials, time: TimeState): void {
+  const palette = seasonPalettes[time.season];
+  const stormDarken = time.weather.kind === "clear" ? 0 : time.weather.intensity * 0.16;
+  const snowBrighten = time.weather.kind === "snow" ? time.weather.intensity * 0.1 : 0;
+
+  setTint(materials.ground, palette.ground, stormDarken, snowBrighten);
+  setTint(materials.forestCanopy, palette.forestCanopy, stormDarken, snowBrighten);
+  setTint(materials.pineCanopy, palette.pineCanopy, stormDarken * 0.75, snowBrighten);
+  setTint(materials.berryLeaves, palette.berryLeaves, stormDarken, snowBrighten);
+  setTint(materials.dryGrass, palette.dryGrass, stormDarken, snowBrighten);
+  setTint(materials.leafLitter, palette.leafLitter, stormDarken, snowBrighten);
+  setTint(materials.water, palette.water, stormDarken * 0.6, 0);
+}
+
+function setTint(material: THREE.Material, color: string, darken: number, brighten: number): void {
+  if (!("color" in material) || !(material.color instanceof THREE.Color)) {
+    return;
+  }
+
+  const tint = new THREE.Color(color);
+  if (darken > 0) {
+    tint.lerp(new THREE.Color("#151a16"), darken);
+  }
+
+  if (brighten > 0) {
+    tint.lerp(new THREE.Color("#edf4f2"), brighten);
+  }
+
+  material.color.copy(tint);
+}
+
+function createSnowCover(world: WorldState): THREE.Mesh {
+  const geometry = new THREE.PlaneGeometry(world.width, world.depth, 1, 1);
+  const material = new THREE.MeshBasicMaterial({
+    color: "#edf4f2",
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+  });
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.position.set(world.width / 2 - 0.5, 0.021, world.depth / 2 - 0.5);
+  mesh.renderOrder = 1;
+  return mesh;
+}
+
+function syncSnowCover(mesh: THREE.Mesh, time: TimeState): void {
+  const material = mesh.material instanceof THREE.MeshBasicMaterial ? mesh.material : null;
+  if (!material) {
+    return;
+  }
+
+  const seasonSnow = time.season === "winter" ? 0.32 : time.season === "spring" ? 0.06 : 0;
+  const fallingSnow = time.weather.kind === "snow" ? time.weather.intensity * 0.2 : 0;
+  material.opacity = THREE.MathUtils.clamp(seasonSnow + fallingSnow, 0, 0.48);
+  mesh.visible = material.opacity > 0.01;
+}
+
+function createWeatherView(): WeatherView {
+  const group = new THREE.Group();
+  const rainMaterial = new THREE.PointsMaterial({
+    color: "#9fc2d9",
+    size: 0.035,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+  });
+  const snowMaterial = new THREE.PointsMaterial({
+    color: "#eef7ff",
+    size: 0.09,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+  });
+  const rain = new THREE.Points(createWeatherGeometry(520, 13, 9), rainMaterial);
+  const snow = new THREE.Points(createWeatherGeometry(380, 12, 7), snowMaterial);
+
+  rain.renderOrder = 3;
+  snow.renderOrder = 3;
+  group.add(rain, snow);
+  return {
+    group,
+    rain,
+    snow,
+    rainMaterial,
+    snowMaterial,
+  };
+}
+
+function createWeatherGeometry(count: number, radius: number, height: number): THREE.BufferGeometry {
+  const positions: number[] = [];
+
+  for (let index = 0; index < count; index += 1) {
+    const angle = hash01(index + 1.3, index * 2.1) * Math.PI * 2;
+    const distance = Math.sqrt(hash01(index * 4.7, index + 8.3)) * radius;
+    positions.push(
+      Math.cos(angle) * distance,
+      1.2 + hash01(index + 2.2, index - 6.4) * height,
+      Math.sin(angle) * distance,
+    );
+  }
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  return geometry;
+}
+
+function syncWeatherView(view: WeatherView, time: TimeState, player: PlayerState): void {
+  view.group.position.set(player.position.x, 0, player.position.z);
+
+  const rainActive = time.weather.kind === "rain";
+  const snowActive = time.weather.kind === "snow";
+  view.rain.visible = rainActive;
+  view.snow.visible = snowActive;
+  view.rainMaterial.opacity = rainActive ? 0.22 + time.weather.intensity * 0.42 : 0;
+  view.snowMaterial.opacity = snowActive ? 0.28 + time.weather.intensity * 0.48 : 0;
+
+  const now = performance.now() * 0.001;
+  view.rain.position.y = -((now * (5.8 + time.weather.intensity * 4.2)) % 7);
+  view.rain.position.x = -time.weather.intensity * 1.2;
+  view.snow.position.y = -((now * (0.9 + time.weather.intensity * 1.2)) % 5);
+  view.snow.position.x = Math.sin(now * 0.8) * (0.5 + time.weather.intensity);
+  view.snow.rotation.y = Math.sin(now * 0.32) * 0.12;
 }
 
 function addStructureView(

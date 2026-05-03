@@ -126,7 +126,7 @@ export function createHud(game: HomesteadGame): Hud {
   const update = () => {
     const { survival, time } = game.state;
     status.textContent = `Day ${time.day} ${labelSeason(time.season)}`;
-    weather.textContent = `${time.temperatureF}F / ${renderSeasonTrack(seasonMarker, game)}`;
+    weather.textContent = `${time.temperatureF}F / ${labelWeather(time.weather)} / ${renderSeasonTrack(seasonMarker, game)}`;
     renderGlobalResources(globalResources, game);
     renderInventorySlots(inventorySlots, game.state.inventory.slots);
     renderBuildings(buildings, game);
@@ -180,6 +180,18 @@ export function createHud(game: HomesteadGame): Hud {
     },
     update,
   };
+}
+
+function labelWeather(weather: HomesteadGame["state"]["time"]["weather"]): string {
+  if (weather.kind === "rain") {
+    return weather.intensity > 0.66 ? "Heavy Rain" : "Rain";
+  }
+
+  if (weather.kind === "snow") {
+    return weather.intensity > 0.66 ? "Heavy Snow" : "Snow";
+  }
+
+  return "Clear";
 }
 
 function renderSeasonTrack(marker: HTMLElement, game: HomesteadGame): string {

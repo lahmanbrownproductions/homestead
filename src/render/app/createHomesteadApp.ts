@@ -115,7 +115,14 @@ export function createHomesteadApp({ game, hud, onGameOver }: HomesteadAppOption
       sprinting: input.actions.sprintHeld,
       working: game.state.activeWork !== null,
     });
-    worldView.sync(game.state.world, game.state.structures, game.state.buildMode, game.state.activeInteraction);
+    worldView.sync(
+      game.state.world,
+      game.state.structures,
+      game.state.buildMode,
+      game.state.activeInteraction,
+      game.state.time,
+      game.state.player,
+    );
     worldLights.sync(scene, game.state.time);
     updateIsometricCamera(camera, game.state.player, cameraRig);
     hud.update();
@@ -130,7 +137,14 @@ export function createHomesteadApp({ game, hud, onGameOver }: HomesteadAppOption
       sprinting: false,
       working: false,
     });
-    worldView.sync(game.state.world, game.state.structures, game.state.buildMode, game.state.activeInteraction);
+    worldView.sync(
+      game.state.world,
+      game.state.structures,
+      game.state.buildMode,
+      game.state.activeInteraction,
+      game.state.time,
+      game.state.player,
+    );
     worldLights.sync(scene, game.state.time);
     updateIsometricCamera(camera, game.state.player, cameraRig);
     hud.update();
