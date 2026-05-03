@@ -1,0 +1,909 @@
+import * as THREE from "three";
+import type { ActiveInteraction, AnimalEntity, BerryBushEntity, CampfireStructure, FarmPlotStructure, LeanToStructure, RabbitTrapStructure, StockpileStructure, StoneEntity, Structure, TreeEntity, WorldState } from "../../game/types";
+import type { WorldMaterials } from "../materials/worldMaterials";
+
+export type WorldView = {
+  group: THREE.Group;
+  sync(
+    world: WorldState,
+    structures: Structure[],
+    buildMode: {
+      ghostTile: { x: number; z: number } | null;
+      ghostTiles: Array<{ x: number; z: number }>;
+      canPlace: boolean;
+    },
+    interaction: ActiveInteraction,
+  ): void;
+};
+
+export function createWorld(world: WorldState, structures: Structure[], materials: WorldMaterials): WorldView {
+  const group = new THREE.Group();
+  const treeMeshes = new Map<string, THREE.Group>();
+  const berryBushMeshes = new Map<string, THREE.Group>();
+  const stoneMeshes = new Map<string, THREE.Group>();
+  const animalMeshes = new Map<string, THREE.Group>();
+  const structureGroups = new Map<string, THREE.Group>();
+  const campfireViews = new Map<string, CampfireView>();
+  const farmPlotViews = new Map<string, FarmPlotView>();
+  const rabbitTrapViews = new Map<string, RabbitTrapView>();
+  const interactionMarker = createInteractionMarker(materials);
+  const buildGhost = createBuildGhost(materials);
+  const tileGrid = createTileGrid(world, materials);
+
+  group.add(createGround(world, materials));
+  group.add(createWater(world, materials));
+  group.add(tileGrid);
+
+  for (const tree of world.trees) {
+    const treeMesh = createTree(tree, materials);
+    treeMeshes.set(tree.id, treeMesh);
+    group.add(treeMesh);
+  }
+
+  for (const berryBush of world.berryBushes) {
+    const berryBushMesh = createBerryBush(berryBush, materials);
+    berryBushMeshes.set(berryBush.id, berryBushMesh);
+    group.add(berryBushMesh);
+  }
+
+  for (const stone of world.stones) {
+    const stoneMesh = createStone(stone, materials);
+    stoneMeshes.set(stone.id, stoneMesh);
+    group.add(stoneMesh);
+  }
+
+  for (const animal of world.animals) {
+    const animalMesh = createAnimal(animal, materials);
+    animalMeshes.set(animal.id, animalMesh);
+    group.add(animalMesh);
+  }
+
+  for (const structure of structures) {
+    addStructureView(group, structureGroups, campfireViews, farmPlotViews, rabbitTrapViews, structure, materials);
+  }
+
+  group.add(buildGhost.group);
+  group.add(interactionMarker.group);
+
+  return {
+    group,
+    sync(nextWorld, nextStructures, buildMode, interaction) {
+      for (const tree of nextWorld.trees) {
+        const treeMesh = treeMeshes.get(tree.id);
+
+        if (treeMesh) {
+          treeMesh.visible = !tree.harvested;
+        }
+      }
+
+      for (const berryBush of nextWorld.berryBushes) {
+        const berryBushMesh = berryBushMeshes.get(berryBush.id);
+
+        if (berryBushMesh) {
+          berryBushMesh.visible = !berryBush.harvested;
+        }
+      }
+
+      for (const stone of nextWorld.stones) {
+        const stoneMesh = stoneMeshes.get(stone.id);
+
+        if (stoneMesh) {
+          stoneMesh.visible = !stone.harvested;
+        }
+      }
+
+      for (const animal of nextWorld.animals) {
+        let animalMesh = animalMeshes.get(animal.id);
+
+        if (!animalMesh) {
+          animalMesh = createAnimal(animal, materials);
+          animalMeshes.set(animal.id, animalMesh);
+          group.add(animalMesh);
+        }
+
+        animalMesh.visible = !animal.harvested;
+        animalMesh.position.set(animal.position.x, 0, animal.position.z);
+        animalMesh.rotation.y = animal.facingRadians;
+      }
+
+      for (const structure of nextStructures) {
+        if (!structureGroups.has(structure.id)) {
+          addStructureView(group, structureGroups, campfireViews, farmPlotViews, rabbitTrapViews, structure, materials);
+        }
+
+        if (structure.kind === "campfire") {
+          const campfireView = campfireViews.get(structure.id);
+
+          if (campfireView) {
+            syncCampfire(campfireView, structure);
+          }
+        }
+
+        if (structure.kind === "farmPlot") {
+          const farmPlotView = farmPlotViews.get(structure.id);
+
+          if (farmPlotView) {
+            syncFarmPlot(farmPlotView, structure);
+          }
+        }
+
+        if (structure.kind === "rabbitTrap") {
+          const rabbitTrapView = rabbitTrapViews.get(structure.id);
+
+          if (rabbitTrapView) {
+            syncRabbitTrap(rabbitTrapView, structure);
+          }
+        }
+      }
+
+      tileGrid.visible = Boolean(buildMode.ghostTile);
+      syncBuildGhost(buildGhost, buildMode, materials);
+      syncInteractionMarker(interactionMarker, interaction, materials);
+    },
+  };
+}
+
+function addStructureView(
+  parent: THREE.Group,
+  structureGroups: Map<string, THREE.Group>,
+  campfireViews: Map<string, CampfireView>,
+  farmPlotViews: Map<string, FarmPlotView>,
+  rabbitTrapViews: Map<string, RabbitTrapView>,
+  structure: Structure,
+  materials: WorldMaterials,
+): void {
+  if (structure.kind === "stockpile") {
+    const stockpile = createStockpile(structure, materials);
+    structureGroups.set(structure.id, stockpile);
+    parent.add(stockpile);
+  }
+
+  if (structure.kind === "campfire") {
+    const campfireView = createCampfire(structure, materials);
+    structureGroups.set(structure.id, campfireView.group);
+    campfireViews.set(structure.id, campfireView);
+    parent.add(campfireView.group);
+  }
+
+  if (structure.kind === "leanTo") {
+    const leanTo = createLeanTo(structure, materials);
+    structureGroups.set(structure.id, leanTo);
+    parent.add(leanTo);
+  }
+
+  if (structure.kind === "farmPlot") {
+    const farmPlotView = createFarmPlot(structure, materials);
+    structureGroups.set(structure.id, farmPlotView.group);
+    farmPlotViews.set(structure.id, farmPlotView);
+    parent.add(farmPlotView.group);
+  }
+
+  if (structure.kind === "rabbitTrap") {
+    const rabbitTrapView = createRabbitTrap(structure, materials);
+    structureGroups.set(structure.id, rabbitTrapView.group);
+    rabbitTrapViews.set(structure.id, rabbitTrapView);
+    parent.add(rabbitTrapView.group);
+  }
+}
+
+function createGround(world: WorldState, materials: WorldMaterials): THREE.Mesh {
+  const geometry = new THREE.PlaneGeometry(world.width, world.depth, world.width, world.depth);
+  const positions = geometry.getAttribute("position");
+  const colors: number[] = [];
+
+  for (let index = 0; index < positions.count; index += 1) {
+    const localX = positions.getX(index);
+    const localZ = positions.getY(index);
+    const worldX = localX + world.width / 2 - 0.5;
+    const worldZ = localZ + world.depth / 2 - 0.5;
+    const color = getGroundColorAt(world, worldX, worldZ);
+    colors.push(color.r, color.g, color.b);
+  }
+
+  geometry.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+  const mesh = new THREE.Mesh(geometry, materials.ground);
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.position.set(world.width / 2 - 0.5, -0.01, world.depth / 2 - 0.5);
+  mesh.receiveShadow = true;
+  return mesh;
+}
+
+function createTileGrid(world: WorldState, materials: WorldMaterials): THREE.LineSegments {
+  const points: THREE.Vector3[] = [];
+  const maxX = world.width;
+  const maxZ = world.depth;
+
+  for (let x = 0; x <= maxX; x += 1) {
+    points.push(new THREE.Vector3(x - 0.5, 0.012, -0.5));
+    points.push(new THREE.Vector3(x - 0.5, 0.012, maxZ - 0.5));
+  }
+
+  for (let z = 0; z <= maxZ; z += 1) {
+    points.push(new THREE.Vector3(-0.5, 0.012, z - 0.5));
+    points.push(new THREE.Vector3(maxX - 0.5, 0.012, z - 0.5));
+  }
+
+  const geometry = new THREE.BufferGeometry().setFromPoints(points);
+  const grid = new THREE.LineSegments(geometry, materials.grid);
+  grid.visible = false;
+  return grid;
+}
+
+function createWater(world: WorldState, materials: WorldMaterials): THREE.Group {
+  const group = new THREE.Group();
+  const geometry = new THREE.PlaneGeometry(1.04, 1.04, 1, 1);
+
+  for (const tile of world.tiles) {
+    if (tile.terrain !== "water") {
+      continue;
+    }
+
+    const mesh = new THREE.Mesh(geometry, materials.water);
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.position.set(tile.x, 0.018 + terrainHeightOffset(tile.x, tile.z), tile.z);
+    mesh.receiveShadow = true;
+    group.add(mesh);
+  }
+
+  return group;
+}
+
+function createGroundDetails(world: WorldState, materials: WorldMaterials): THREE.Group {
+  const group = new THREE.Group();
+
+  for (const tile of world.tiles) {
+    if (tile.terrain === "water") {
+      continue;
+    }
+
+    const detailRoll = hash01(tile.x * 17.13, tile.z * 9.71);
+    const isForestFloor = tile.terrain === "forest" || tile.terrain === "pine";
+    const isOpenGround = tile.terrain === "grass" || tile.terrain === "meadow" || tile.terrain === "clearing";
+    const isShore = tile.terrain === "shore";
+    const touchesWater = isShore || hasNeighborTerrain(world, tile.x, tile.z, "water");
+
+    if (isForestFloor && detailRoll < 0.2) {
+      group.add(createLeafLitter(tile.x, tile.z, materials, detailRoll));
+    }
+
+    if (isOpenGround && detailRoll > 0.78) {
+      group.add(createGrassTuft(tile.x, tile.z, materials, detailRoll));
+    }
+
+    if ((touchesWater && detailRoll < 0.52) || (tile.terrain === "clearing" && detailRoll < 0.06)) {
+      group.add(createPebbleScatter(tile.x, tile.z, materials, detailRoll));
+    }
+
+    if (touchesWater && detailRoll > 0.46) {
+      group.add(createShoreGrass(tile.x, tile.z, materials, detailRoll));
+    }
+  }
+
+  return group;
+}
+
+function terrainHeightOffset(x: number, z: number): number {
+  return (Math.sin(x * 1.71 + z * 0.83) + Math.cos(z * 2.17)) * 0.002;
+}
+
+function getGroundColorAt(world: WorldState, worldX: number, worldZ: number): THREE.Color {
+  const tile = getTileAt(world, Math.round(worldX), Math.round(worldZ));
+  const terrain = tile?.terrain ?? "grass";
+  const color = new THREE.Color(getTerrainBaseColor(terrain));
+  const broadNoise = hash01(Math.floor(worldX / 3) * 3.81, Math.floor(worldZ / 3) * 7.17);
+  const fineNoise = hash01(worldX * 12.37, worldZ * 5.91);
+  const brightness = 0.88 + broadNoise * 0.16 + fineNoise * 0.07;
+  const warmPatch = hash01(Math.floor(worldX / 5) * 4.2, Math.floor(worldZ / 5) * 2.9);
+
+  color.multiplyScalar(brightness);
+
+  if (warmPatch > 0.78 && terrain !== "water" && terrain !== "pine") {
+    color.lerp(new THREE.Color("#7b6b38"), 0.16);
+  }
+
+  if (terrain === "shore") {
+    color.lerp(new THREE.Color("#9b874e"), 0.22);
+  }
+
+  return color;
+}
+
+function getTileAt(world: WorldState, x: number, z: number): WorldState["tiles"][number] | undefined {
+  if (x < 0 || z < 0 || x >= world.width || z >= world.depth) {
+    return undefined;
+  }
+
+  return world.tiles[z * world.width + x];
+}
+
+function hasNeighborTerrain(world: WorldState, x: number, z: number, terrain: WorldState["tiles"][number]["terrain"]): boolean {
+  return getTileAt(world, x + 1, z)?.terrain === terrain
+    || getTileAt(world, x - 1, z)?.terrain === terrain
+    || getTileAt(world, x, z + 1)?.terrain === terrain
+    || getTileAt(world, x, z - 1)?.terrain === terrain;
+}
+
+function getTerrainBaseColor(terrain: WorldState["tiles"][number]["terrain"]): string {
+  if (terrain === "clearing") {
+    return "#827647";
+  }
+
+  if (terrain === "meadow") {
+    return "#7f934d";
+  }
+
+  if (terrain === "pine") {
+    return "#3f613f";
+  }
+
+  if (terrain === "shore") {
+    return "#9a8e58";
+  }
+
+  if (terrain === "forest") {
+    return "#4f713d";
+  }
+
+  if (terrain === "water") {
+    return "#2a5963";
+  }
+
+  return "#728542";
+}
+
+function createLeafLitter(x: number, z: number, materials: WorldMaterials, seed: number): THREE.Group {
+  const group = new THREE.Group();
+  const count = 2 + Math.floor(seed * 4);
+
+  for (let index = 0; index < count; index += 1) {
+    const leaf = new THREE.Mesh(new THREE.CircleGeometry(0.08 + hash01(x + index, z - index) * 0.07, 6), materials.leafLitter);
+    leaf.rotation.x = -Math.PI / 2;
+    leaf.rotation.z = hash01(x * (index + 1), z * 2.7) * Math.PI;
+    leaf.position.set(
+      (hash01(x + index * 3.1, z) - 0.5) * 0.72,
+      0.022,
+      (hash01(x, z + index * 4.3) - 0.5) * 0.72,
+    );
+    group.add(leaf);
+  }
+
+  group.position.set(x, 0, z);
+  return group;
+}
+
+function createGrassTuft(x: number, z: number, materials: WorldMaterials, seed: number): THREE.Group {
+  const group = new THREE.Group();
+  const count = 3 + Math.floor(seed * 3);
+
+  for (let index = 0; index < count; index += 1) {
+    const blade = new THREE.Mesh(new THREE.ConeGeometry(0.035, 0.18 + hash01(x - index, z + index) * 0.12, 4), materials.dryGrass);
+    blade.position.set(
+      (hash01(x + index, z * 1.7) - 0.5) * 0.58,
+      0.09,
+      (hash01(x * 2.1, z + index) - 0.5) * 0.58,
+    );
+    blade.rotation.y = hash01(x * index + 1, z + 3.2) * Math.PI;
+    blade.rotation.z = (hash01(x + 4.3, z + index) - 0.5) * 0.32;
+    group.add(blade);
+  }
+
+  group.position.set(x, 0, z);
+  return group;
+}
+
+function createShoreGrass(x: number, z: number, materials: WorldMaterials, seed: number): THREE.Group {
+  const group = createGrassTuft(x, z, materials, seed);
+  group.scale.setScalar(0.78);
+  group.rotation.y = hash01(x + 9.4, z - 2.1) * Math.PI * 2;
+  return group;
+}
+
+function createPebbleScatter(x: number, z: number, materials: WorldMaterials, seed: number): THREE.Group {
+  const group = new THREE.Group();
+  const count = 2 + Math.floor(seed * 3);
+
+  for (let index = 0; index < count; index += 1) {
+    const pebble = new THREE.Mesh(new THREE.DodecahedronGeometry(0.045 + hash01(x + index, z) * 0.035, 0), materials.pebble);
+    pebble.scale.y = 0.42;
+    pebble.position.set(
+      (hash01(x + index * 1.9, z + 0.4) - 0.5) * 0.72,
+      0.045,
+      (hash01(x + 0.8, z + index * 2.3) - 0.5) * 0.72,
+    );
+    pebble.rotation.set(hash01(x, z + index) * 0.8, hash01(x + index, z) * Math.PI, 0);
+    pebble.castShadow = true;
+    group.add(pebble);
+  }
+
+  group.position.set(x, 0, z);
+  return group;
+}
+
+function hash01(x: number, z: number): number {
+  return fract(Math.sin(x * 127.1 + z * 311.7) * 43758.5453123);
+}
+
+function fract(value: number): number {
+  return value - Math.floor(value);
+}
+
+function createTree(tree: TreeEntity, materials: WorldMaterials): THREE.Group {
+  const group = new THREE.Group();
+  const treeSeed = hash01(tree.tileX, tree.tileZ);
+  const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.12, 0.78, 6), materials.forestTrunk);
+  const isPine = tree.tileX < 17 || hash01(tree.tileX * 2.1, tree.tileZ) > 0.72;
+  const canopy = new THREE.Mesh(
+    new THREE.ConeGeometry(isPine ? 0.42 : 0.46, isPine ? 1.35 : 1.2, 7),
+    isPine ? materials.pineCanopy : materials.forestCanopy,
+  );
+  const upperCanopy = isPine
+    ? new THREE.Mesh(new THREE.ConeGeometry(0.31, 0.92, 7), materials.pineCanopy)
+    : null;
+
+  trunk.position.set(0, 0.39, 0);
+  canopy.position.set(0, 1.32, 0);
+  trunk.castShadow = true;
+  canopy.castShadow = true;
+
+  group.add(trunk, canopy);
+  if (upperCanopy) {
+    upperCanopy.position.set(0, 1.88, 0);
+    upperCanopy.castShadow = true;
+    group.add(upperCanopy);
+  }
+
+  group.position.set(tree.position.x, 0, tree.position.z);
+  group.rotation.y = treeSeed * Math.PI * 2;
+  group.scale.setScalar(0.86 + treeSeed * 0.34);
+  return group;
+}
+
+function createBerryBush(berryBush: BerryBushEntity, materials: WorldMaterials): THREE.Group {
+  const group = new THREE.Group();
+  const leaves = new THREE.Mesh(new THREE.IcosahedronGeometry(0.32, 0), materials.berryLeaves);
+  const berryOne = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 6), materials.berries);
+  const berryTwo = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 6), materials.berries);
+  const berryThree = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 6), materials.berries);
+
+  leaves.scale.set(1.25, 0.72, 1.1);
+  leaves.position.y = 0.32;
+  leaves.castShadow = true;
+  berryOne.position.set(0.09, 0.46, -0.18);
+  berryTwo.position.set(-0.16, 0.38, -0.07);
+  berryThree.position.set(0.02, 0.31, 0.19);
+  berryOne.castShadow = true;
+  berryTwo.castShadow = true;
+  berryThree.castShadow = true;
+
+  group.add(leaves, berryOne, berryTwo, berryThree);
+  group.position.set(berryBush.position.x, 0, berryBush.position.z);
+  return group;
+}
+
+function createStone(stone: StoneEntity, materials: WorldMaterials): THREE.Group {
+  const group = new THREE.Group();
+  const rockOne = new THREE.Mesh(new THREE.DodecahedronGeometry(0.22, 0), materials.stone);
+  const rockTwo = new THREE.Mesh(new THREE.DodecahedronGeometry(0.16, 0), materials.stone);
+  const rockThree = new THREE.Mesh(new THREE.DodecahedronGeometry(0.12, 0), materials.stone);
+
+  rockOne.scale.set(1.25, 0.55, 0.9);
+  rockTwo.scale.set(0.9, 0.5, 1.1);
+  rockThree.scale.set(0.8, 0.45, 0.8);
+  rockOne.position.set(0, 0.16, 0);
+  rockTwo.position.set(0.24, 0.11, -0.08);
+  rockThree.position.set(-0.2, 0.08, 0.13);
+  rockOne.rotation.set(0.2, 0.4, -0.1);
+  rockTwo.rotation.set(-0.1, 0.8, 0.2);
+  rockThree.rotation.set(0.2, -0.6, 0.1);
+  rockOne.castShadow = true;
+  rockTwo.castShadow = true;
+  rockThree.castShadow = true;
+
+  group.add(rockOne, rockTwo, rockThree);
+  group.position.set(stone.position.x, 0, stone.position.z);
+  return group;
+}
+
+function createAnimal(animal: AnimalEntity, materials: WorldMaterials): THREE.Group {
+  return animal.kind === "rabbit" ? createRabbit(animal, materials) : createDeer(animal, materials);
+}
+
+function createRabbit(rabbit: AnimalEntity, materials: WorldMaterials): THREE.Group {
+  const group = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.SphereGeometry(0.18, 10, 7), materials.rabbitFur);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.12, 8, 6), materials.rabbitFur);
+  const earA = new THREE.Mesh(new THREE.ConeGeometry(0.035, 0.18, 5), materials.rabbitFur);
+  const earB = earA.clone();
+
+  body.scale.set(1.35, 0.72, 0.9);
+  body.position.set(0, 0.18, 0);
+  head.position.set(0, 0.24, 0.19);
+  earA.position.set(-0.05, 0.4, 0.18);
+  earB.position.set(0.05, 0.4, 0.18);
+  earA.rotation.x = -0.24;
+  earB.rotation.x = -0.24;
+  body.castShadow = true;
+  head.castShadow = true;
+  earA.castShadow = true;
+  earB.castShadow = true;
+  group.add(body, head, earA, earB);
+  group.position.set(rabbit.position.x, 0, rabbit.position.z);
+  group.rotation.y = rabbit.facingRadians;
+  return group;
+}
+
+function createDeer(deer: AnimalEntity, materials: WorldMaterials): THREE.Group {
+  const group = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.34, 0.72), materials.deerHide);
+  const belly = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.12, 0.52), materials.deerBelly);
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 0.38, 6), materials.deerHide);
+  const head = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.16, 0.24), materials.deerHide);
+
+  body.position.set(0, 0.52, 0);
+  belly.position.set(0, 0.39, 0.02);
+  neck.position.set(0, 0.72, 0.33);
+  neck.rotation.x = -0.42;
+  head.position.set(0, 0.84, 0.51);
+  group.add(body, belly, neck, head);
+
+  for (const x of [-0.12, 0.12]) {
+    for (const z of [-0.22, 0.22]) {
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.04, 0.48, 5), materials.deerHide);
+      leg.position.set(x, 0.24, z);
+      leg.castShadow = true;
+      group.add(leg);
+    }
+  }
+
+  for (const x of [-0.06, 0.06]) {
+    const antler = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.016, 0.24, 5), materials.trapCord);
+    antler.position.set(x, 0.98, 0.56);
+    antler.rotation.z = x < 0 ? -0.28 : 0.28;
+    antler.castShadow = true;
+    group.add(antler);
+  }
+
+  for (const child of group.children) {
+    if (child instanceof THREE.Mesh) {
+      child.castShadow = true;
+    }
+  }
+
+  group.position.set(deer.position.x, 0, deer.position.z);
+  group.rotation.y = deer.facingRadians;
+  return group;
+}
+
+function createStockpile(stockpile: StockpileStructure, materials: WorldMaterials): THREE.Group {
+  const group = new THREE.Group();
+  const base = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.12, 1), materials.stockpileWood);
+  base.position.y = 0.06;
+  base.castShadow = true;
+  base.receiveShadow = true;
+  group.add(base);
+
+  for (let index = 0; index < 6; index += 1) {
+    const log = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 1.15, 7), materials.stockpileWood);
+    log.rotation.z = Math.PI / 2;
+    log.rotation.y = index % 2 === 0 ? 0.08 : -0.08;
+    log.position.set(0, 0.2 + Math.floor(index / 3) * 0.16, -0.24 + (index % 3) * 0.24);
+    log.castShadow = true;
+    group.add(log);
+  }
+
+  group.position.set(stockpile.position.x, 0, stockpile.position.z);
+  return group;
+}
+
+type CampfireView = {
+  group: THREE.Group;
+  flames: THREE.Mesh[];
+  embers: THREE.Mesh[];
+  light: THREE.PointLight;
+};
+
+type FarmPlotView = {
+  group: THREE.Group;
+  sprouts: THREE.Group;
+  crops: THREE.Group;
+  ripeFood: THREE.Group;
+  harvestedStubble: THREE.Group;
+};
+
+type RabbitTrapView = {
+  group: THREE.Group;
+  sprungMarker: THREE.Group;
+};
+
+function createCampfire(campfire: CampfireStructure, materials: WorldMaterials): CampfireView {
+  const group = new THREE.Group();
+  const stoneRing = new THREE.Group();
+
+  for (let index = 0; index < 8; index += 1) {
+    const angle = (index / 8) * Math.PI * 2;
+    const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(0.11, 0), materials.campfireStone);
+    rock.position.set(Math.cos(angle) * 0.34, 0.08, Math.sin(angle) * 0.34);
+    rock.scale.set(1.2, 0.55, 0.8);
+    rock.castShadow = true;
+    stoneRing.add(rock);
+  }
+
+  const coal = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.3, 0.08, 10), materials.campfireCoal);
+  const flames = createFlames(materials);
+  const embers = createEmbers(materials);
+  const light = new THREE.PointLight("#ff9f45", 0, 6, 1.8);
+
+  coal.position.y = 0.05;
+  light.position.y = 1.1;
+  coal.receiveShadow = true;
+  group.add(stoneRing, coal, ...embers, ...flames, light);
+  group.position.set(campfire.position.x, 0, campfire.position.z);
+
+  const view = {
+    group,
+    flames,
+    embers,
+    light,
+  };
+  syncCampfire(view, campfire);
+  return view;
+}
+
+function syncCampfire(view: CampfireView, campfire: CampfireStructure): void {
+  view.flames.forEach((flame, index) => {
+    flame.visible = campfire.lit;
+    const time = performance.now() * 0.0016;
+    const pulse = 0.88 + Math.sin(time * 1.6 + index * 1.8) * 0.1;
+    flame.scale.setScalar(pulse);
+    flame.position.x = Math.sin(time * 1.2 + index) * 0.025;
+    flame.position.z = Math.cos(time * 1.35 + index * 1.3) * 0.025;
+    flame.position.y = 0.24 + index * 0.14 + Math.sin(time * 1.6 + index) * 0.012;
+  });
+  view.embers.forEach((ember, index) => {
+    ember.visible = campfire.lit;
+    const pulse = 0.78 + Math.sin(performance.now() * 0.0018 + index * 1.6) * 0.12;
+    ember.scale.setScalar(pulse);
+  });
+  view.light.intensity = campfire.lit ? 2.6 : 0;
+  view.light.distance = campfire.lit ? 6.2 : 0;
+}
+
+function createFlames(materials: WorldMaterials): THREE.Mesh[] {
+  const sizes = [0.16, 0.13, 0.1, 0.07];
+
+  return sizes.map((size, index) => {
+    const material = index < 2 ? materials.fireCore : materials.fire;
+    const flame = new THREE.Mesh(new THREE.SphereGeometry(size, 8, 6), material);
+    flame.position.set(0, 0.24 + index * 0.14, 0);
+    flame.scale.set(0.9, 1.35, 0.9);
+    flame.renderOrder = 2;
+    return flame;
+  });
+}
+
+function createEmbers(materials: WorldMaterials): THREE.Mesh[] {
+  return [0, 1, 2, 3, 4, 5].map((index) => {
+    const ember = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 6), materials.ember);
+    const angle = (index / 4) * Math.PI * 2;
+    const radius = index % 2 === 0 ? 0.12 : 0.2;
+    ember.position.set(Math.cos(angle) * radius, 0.13, Math.sin(angle) * radius);
+    return ember;
+  });
+}
+
+function createFarmPlot(farmPlot: FarmPlotStructure, materials: WorldMaterials): FarmPlotView {
+  const group = new THREE.Group();
+  const soil = new THREE.Mesh(new THREE.BoxGeometry(1.04, 0.055, 1.04), materials.farmSoil);
+  const sprouts = new THREE.Group();
+  const crops = new THREE.Group();
+  const ripeFood = new THREE.Group();
+  const harvestedStubble = new THREE.Group();
+
+  soil.position.y = 0.028;
+  soil.receiveShadow = true;
+  group.add(soil);
+
+  for (let row = -1; row <= 1; row += 1) {
+    const furrow = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.026, 0.045), materials.farmFurrow);
+    furrow.position.set(0, 0.07, row * 0.22);
+    furrow.receiveShadow = true;
+    group.add(furrow);
+
+    for (let index = -1; index <= 1; index += 1) {
+      const sprout = new THREE.Mesh(new THREE.ConeGeometry(0.035, 0.18, 5), materials.berryLeaves);
+      sprout.position.set(index * 0.24, 0.16, row * 0.22);
+      sprout.castShadow = true;
+      sprouts.add(sprout);
+
+      const crop = new THREE.Mesh(new THREE.ConeGeometry(0.075, 0.42, 6), materials.berryLeaves);
+      crop.position.set(index * 0.24, 0.27, row * 0.22);
+      crop.castShadow = true;
+      crops.add(crop);
+
+      const food = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 6), materials.berries);
+      food.position.set(index * 0.24 + 0.035, 0.43, row * 0.22 - 0.025);
+      food.castShadow = true;
+      ripeFood.add(food);
+
+      const stubble = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.035, 0.12, 5), materials.dryGrass);
+      stubble.position.set(index * 0.24, 0.13, row * 0.22);
+      stubble.castShadow = true;
+      harvestedStubble.add(stubble);
+    }
+  }
+
+  group.add(sprouts, crops, ripeFood, harvestedStubble);
+  group.position.set(farmPlot.position.x, 0, farmPlot.position.z);
+
+  const view = {
+    group,
+    sprouts,
+    crops,
+    ripeFood,
+    harvestedStubble,
+  };
+  syncFarmPlot(view, farmPlot);
+  return view;
+}
+
+function createRabbitTrap(trap: RabbitTrapStructure, materials: WorldMaterials): RabbitTrapView {
+  const group = new THREE.Group();
+  const sprungMarker = new THREE.Group();
+  const base = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.06, 0.48), materials.trapWood);
+  const cord = new THREE.Mesh(new THREE.TorusGeometry(0.2, 0.012, 6, 18), materials.trapCord);
+  const latch = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.08, 0.38), materials.trapCord);
+  const catchBundle = new THREE.Mesh(new THREE.SphereGeometry(0.12, 8, 6), materials.rabbitFur);
+  const catchEarA = new THREE.Mesh(new THREE.ConeGeometry(0.026, 0.12, 5), materials.rabbitFur);
+  const catchEarB = catchEarA.clone();
+
+  base.position.y = 0.04;
+  cord.position.y = 0.105;
+  cord.rotation.x = -Math.PI / 2;
+  latch.position.set(0.22, 0.12, 0);
+  catchBundle.position.set(-0.12, 0.18, 0);
+  catchBundle.scale.set(1.2, 0.65, 0.85);
+  catchEarA.position.set(-0.17, 0.29, 0.04);
+  catchEarB.position.set(-0.08, 0.29, 0.04);
+  catchEarA.rotation.x = -0.38;
+  catchEarB.rotation.x = -0.38;
+  base.castShadow = true;
+  latch.castShadow = true;
+  catchBundle.castShadow = true;
+  catchEarA.castShadow = true;
+  catchEarB.castShadow = true;
+  sprungMarker.add(catchBundle, catchEarA, catchEarB);
+  group.add(base, cord, latch, sprungMarker);
+  group.position.set(trap.position.x, 0, trap.position.z);
+
+  const view = {
+    group,
+    sprungMarker,
+  };
+  syncRabbitTrap(view, trap);
+  return view;
+}
+
+function syncRabbitTrap(view: RabbitTrapView, trap: RabbitTrapStructure): void {
+  view.sprungMarker.visible = trap.sprung;
+}
+
+function syncFarmPlot(view: FarmPlotView, farmPlot: FarmPlotStructure): void {
+  const growthRatio = farmPlot.growthSeconds / farmPlot.growthRequiredSeconds;
+  view.sprouts.visible = !farmPlot.harvested && growthRatio >= 0.2 && growthRatio < 0.55;
+  view.crops.visible = !farmPlot.harvested && growthRatio >= 0.55;
+  view.ripeFood.visible = !farmPlot.harvested && growthRatio >= 1;
+  view.harvestedStubble.visible = farmPlot.harvested;
+}
+
+type BuildGhost = {
+  group: THREE.Group;
+  cells: THREE.Mesh[];
+};
+
+function createBuildGhost(_materials: WorldMaterials): BuildGhost {
+  const group = new THREE.Group();
+  group.visible = false;
+  return {
+    group,
+    cells: [],
+  };
+}
+
+function syncBuildGhost(
+  ghost: BuildGhost,
+  buildMode: {
+    ghostTile: { x: number; z: number } | null;
+    ghostTiles: Array<{ x: number; z: number }>;
+    canPlace: boolean;
+  },
+  materials: WorldMaterials,
+): void {
+  const tiles = buildMode.ghostTiles.length > 0
+    ? buildMode.ghostTiles
+    : buildMode.ghostTile
+      ? [buildMode.ghostTile]
+      : [];
+
+  if (tiles.length === 0) {
+    ghost.group.visible = false;
+    return;
+  }
+
+  while (ghost.cells.length < tiles.length) {
+    const cell = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.05, 0.96), materials.ghostValid);
+    cell.position.y = 0.08;
+    ghost.cells.push(cell);
+    ghost.group.add(cell);
+  }
+
+  ghost.group.visible = true;
+
+  ghost.cells.forEach((cell, index) => {
+    const tile = tiles[index];
+    cell.visible = Boolean(tile);
+    cell.material = buildMode.canPlace ? materials.ghostValid : materials.ghostInvalid;
+
+    if (tile) {
+      cell.position.x = tile.x;
+      cell.position.z = tile.z;
+    }
+  });
+}
+
+function createLeanTo(leanTo: LeanToStructure, materials: WorldMaterials): THREE.Group {
+  const group = new THREE.Group();
+  const backPost = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 1.35, 6), materials.shelterWood);
+  const frontPostA = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 0.9, 6), materials.shelterWood);
+  const frontPostB = frontPostA.clone();
+  const roof = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.12, 1.15), materials.shelterHide);
+
+  backPost.position.set(-0.58, 0.68, 0);
+  frontPostA.position.set(0.55, 0.45, -0.42);
+  frontPostB.position.set(0.55, 0.45, 0.42);
+  roof.position.set(0, 0.95, 0);
+  roof.rotation.z = -0.42;
+  backPost.castShadow = true;
+  frontPostA.castShadow = true;
+  frontPostB.castShadow = true;
+  roof.castShadow = true;
+  roof.receiveShadow = true;
+
+  group.add(backPost, frontPostA, frontPostB, roof);
+  group.position.set(leanTo.position.x, 0, leanTo.position.z);
+  group.rotation.y = Math.PI / 2;
+  return group;
+}
+
+type InteractionMarker = {
+  group: THREE.Group;
+  ring: THREE.Mesh;
+};
+
+function createInteractionMarker(materials: WorldMaterials): InteractionMarker {
+  const group = new THREE.Group();
+  const ring = new THREE.Mesh(
+    new THREE.RingGeometry(0.64, 0.78, 40),
+    materials.interactionRing,
+  );
+
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.035;
+  group.add(ring);
+  group.visible = false;
+
+  return {
+    group,
+    ring,
+  };
+}
+
+function syncInteractionMarker(marker: InteractionMarker, interaction: ActiveInteraction, materials: WorldMaterials): void {
+  if (!interaction) {
+    marker.group.visible = false;
+    return;
+  }
+
+  marker.group.visible = true;
+  marker.group.position.set(interaction.position.x, 0, interaction.position.z);
+  marker.ring.material = interaction.kind === "animal" ? materials.huntRing : materials.interactionRing;
+}
