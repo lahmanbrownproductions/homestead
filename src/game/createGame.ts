@@ -29,7 +29,7 @@ const COMFORT_HIGH_F = 70;
 const STOCKPILE_ACCESS_RANGE = 2.6;
 const CAMPFIRE_ACCESS_RANGE = 2.1;
 const CAMPFIRE_WOOD_BURN_SECONDS = 22;
-const CAMPFIRE_WARMTH_RANGE = 4.4;
+const CAMPFIRE_WARMTH_RANGE = 5.6;
 const SHELTER_COMFORT_RANGE = 3.8;
 const WALK_SPEED = 1.9;
 const SPRINT_SPEED = 4.2;
@@ -1377,9 +1377,14 @@ function compactInventory(inventory: InventoryState): void {
 
 function calculateTargetWarmth(state: GameState): number {
   const daylightBonus = state.time.daylight * 10;
-  const fireBonus = getNearbyFireWarmthBonus(state);
-  const effectiveTemperature = state.time.temperatureF + daylightBonus - calculateWeatherColdPenalty(state.time.weather);
-  return clamp(((effectiveTemperature - COMFORT_LOW_F) / (COMFORT_HIGH_F - COMFORT_LOW_F)) * 100 + fireBonus, 0, 100);
+  const fireInfluence = getNearbyFireWarmthInfluence(state);
+  const weatherColdPenalty = calculateWeatherColdPenalty(state.time.weather) * (1 - fireInfluence * 0.72);
+  const fireTemperatureBonus = fireInfluence * 72;
+  const fireComfortBonus = fireInfluence * 28;
+  const effectiveTemperature = state.time.temperatureF + daylightBonus + fireTemperatureBonus - weatherColdPenalty;
+  const ambientTarget = ((effectiveTemperature - COMFORT_LOW_F) / (COMFORT_HIGH_F - COMFORT_LOW_F)) * 100 + fireComfortBonus;
+  const fireSafeTarget = fireInfluence > 0 ? 48 + fireInfluence * 50 : 0;
+  return clamp(Math.max(ambientTarget, fireSafeTarget), 0, 100);
 }
 
 function calculateWeatherColdPenalty(weather: WeatherState): number {
@@ -1394,8 +1399,8 @@ function calculateWeatherColdPenalty(weather: WeatherState): number {
   return 0;
 }
 
-function getNearbyFireWarmthBonus(state: GameState): number {
-  let bonus = 0;
+function getNearbyFireWarmthInfluence(state: GameState): number {
+  let influence = 0;
 
   for (const structure of state.structures) {
     if (structure.kind !== "campfire" || !structure.lit) {
@@ -1407,10 +1412,10 @@ function getNearbyFireWarmthBonus(state: GameState): number {
       structure.position.z - state.player.position.z,
     );
     const falloff = clamp(1 - distance / CAMPFIRE_WARMTH_RANGE, 0, 1);
-    bonus = Math.max(bonus, falloff * 55);
+    influence = Math.max(influence, smoothstep(0, 1, falloff));
   }
 
-  return bonus;
+  return influence;
 }
 
 function isPlayerNearShelter(state: GameState, position: { x: number; z: number }): boolean {
