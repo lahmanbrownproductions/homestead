@@ -1,6 +1,6 @@
 import { createStartingMap } from "./content/mapFactory";
 import { getBuildingDefinition } from "./content/buildings";
-import type { AnimalEntity, BuildingId, CampfireStructure, FarmPlotStructure, GameState, InventoryItem, InventoryState, RabbitTrapStructure, Season, StockpileStructure, Structure, TimeState, WeatherState } from "./types";
+import type { AnimalEntity, BuildingId, CampfireStructure, FarmPlotStructure, GameState, InventoryItem, InventoryState, RabbitTrapStructure, Season, StockpileStructure, Structure, TimeState, WallEdgePlacement, WallSegmentStructure, WeatherState, WorkbenchRecipeId } from "./types";
 
 export type HomesteadGame = {
   state: GameState;
@@ -8,11 +8,15 @@ export type HomesteadGame = {
   confirmBuildPlacement(): void;
   selectAnimalAt(position: { x: number; z: number } | null): boolean;
   selectBuilding(buildingId: BuildingId): void;
+  closeWorkbench(): void;
+  craftWorkbenchRecipe(recipeId: WorkbenchRecipeId): void;
   updateBuildGhost(tile: { x: number; z: number } | null): void;
   updateBuildGhostTiles(tiles: Array<{ x: number; z: number }>): void;
+  updateBuildWallGhost(edge: WallEdgePlacement | null): void;
+  updateBuildWallGhostEdges(edges: WallEdgePlacement[]): void;
   update(
     deltaSeconds: number,
-    input: { movement: { x: number; z: number }; actionPressed: boolean; sprinting: boolean },
+    input: { movement: { x: number; z: number }; actionPressed: boolean; demolishPressed: boolean; sprinting: boolean },
   ): void;
 };
 
@@ -21,16 +25,12 @@ const DAY_LENGTH_SECONDS = 180;
 const DAYS_PER_SEASON = 5;
 const START_HOUR = 5.8;
 const SEASON_ORDER: Season[] = ["late-summer", "autumn", "winter", "spring"];
-const SLEEP_START_HOUR = 20.7;
-const SLEEP_END_HOUR = 5.4;
-const SLEEP_WAKE_HOUR = 6.2;
 const COMFORT_LOW_F = 42;
 const COMFORT_HIGH_F = 70;
 const STOCKPILE_ACCESS_RANGE = 2.6;
 const CAMPFIRE_ACCESS_RANGE = 2.1;
 const CAMPFIRE_WOOD_BURN_SECONDS = 22;
 const CAMPFIRE_WARMTH_RANGE = 5.6;
-const SHELTER_COMFORT_RANGE = 3.8;
 const WALK_SPEED = 1.9;
 const SPRINT_SPEED = 4.2;
 const SPRINT_STAMINA_PER_SECOND = 8.5;
@@ -40,25 +40,42 @@ const RABBIT_TRAP_MIN_CHECK_SECONDS = 18;
 const RABBIT_TRAP_MAX_CHECK_SECONDS = 46;
 const RABBIT_HUNT_RANGE = 0.95;
 const DEER_HUNT_RANGE = 1.05;
+const WOLF_HUNT_RANGE = 1.08;
 const RABBIT_FLEE_RANGE = 4.4;
 const DEER_FLEE_RANGE = 14;
+const WOLF_AGGRO_RANGE = 11.5;
+const WOLF_FIRE_FEAR_RANGE = 7.2;
+const WOLF_ATTACK_RANGE = 1.38;
+const WOLF_PERSONAL_SPACE = 1.16;
+const WOLF_ATTACK_DAMAGE = 18;
+const WOLF_ATTACK_COOLDOWN_SECONDS = 2.3;
 const RABBIT_TRACK_RANGE = 7.5;
 const DEER_TRACK_RANGE = 16;
+const WOLF_TRACK_RANGE = 14;
 const ANIMAL_CURSOR_SELECT_RANGE = 0.92;
 const RABBIT_HUNT_PROGRESS_PER_ACTION = 0.72;
 const DEER_HUNT_PROGRESS_PER_ACTION = 0.78;
+const WOLF_HUNT_PROGRESS_PER_ACTION = 0.64;
+const RABBIT_HUNT_COOLDOWN_SECONDS = 0.42;
+const DEER_HUNT_COOLDOWN_SECONDS = 0.72;
+const WOLF_HUNT_COOLDOWN_SECONDS = 0.82;
 const RABBIT_FOOD_YIELD = 1;
 const RABBIT_HIDE_YIELD = 1;
 const DEER_FOOD_YIELD = 5;
 const DEER_HIDE_YIELD = 3;
+const WOLF_FOOD_YIELD = 2;
+const WOLF_HIDE_YIELD = 4;
 const TRAP_FOOD_YIELD = 2;
 const TRAP_HIDE_YIELD = 1;
-const TREE_CHOP_STAMINA_PER_SECOND = 15;
+const TREE_CHOP_STAMINA_PER_SECOND = 9;
 const TREE_CHOP_PROGRESS_PER_SECOND = 1;
-const STONE_MINE_STAMINA_PER_SECOND = 12;
+const STONE_MINE_STAMINA_PER_SECOND = 8.25;
 const STONE_MINE_PROGRESS_PER_SECOND = 1;
 const FARM_GROWTH_SECONDS = DAY_LENGTH_SECONDS * 1.6;
 const FARM_FOOD_YIELD = 5;
+const WINTER_COAT_HIDE_COST = 6;
+const WINTER_COAT_WARMTH_BONUS_F = 24;
+const MAX_ACTIVITY_LOG_ENTRIES = 7;
 let nextFeedbackId = 1;
 
 export function createGame(): HomesteadGame {
@@ -104,6 +121,8 @@ export function createGame(): HomesteadGame {
       selectedBuildingId: null,
       ghostTile: null,
       ghostTiles: [],
+      ghostWallEdge: null,
+      ghostWallEdges: [],
       canPlace: false,
     },
     activeWork: null,
@@ -111,9 +130,16 @@ export function createGame(): HomesteadGame {
     activeInteraction: null,
     selectedAnimalId: null,
     activeBuffs: {
+      fireWarmth: false,
       shelterComfort: false,
+      winterCoat: false,
     },
+    crafted: {
+      winterCoat: false,
+    },
+    workbenchOpen: false,
     feedbackMessages: [],
+    activityLog: [],
   };
 
   return {
@@ -122,6 +148,8 @@ export function createGame(): HomesteadGame {
       state.buildMode.selectedBuildingId = null;
       state.buildMode.ghostTile = null;
       state.buildMode.ghostTiles = [];
+      state.buildMode.ghostWallEdge = null;
+      state.buildMode.ghostWallEdges = [];
       state.buildMode.canPlace = false;
     },
     confirmBuildPlacement() {
@@ -131,34 +159,79 @@ export function createGame(): HomesteadGame {
       return selectAnimalAtPosition(state, position);
     },
     selectBuilding(buildingId) {
+      state.workbenchOpen = false;
       state.buildMode.selectedBuildingId = buildingId;
       state.buildMode.ghostTile = null;
       state.buildMode.ghostTiles = [];
+      state.buildMode.ghostWallEdge = null;
+      state.buildMode.ghostWallEdges = [];
       state.buildMode.canPlace = false;
+    },
+    closeWorkbench() {
+      state.workbenchOpen = false;
+    },
+    craftWorkbenchRecipe(recipeId) {
+      craftWorkbenchRecipe(state, recipeId);
     },
     updateBuildGhost(tile) {
       if (!state.buildMode.selectedBuildingId) {
         state.buildMode.ghostTile = null;
         state.buildMode.ghostTiles = [];
+        state.buildMode.ghostWallEdge = null;
+        state.buildMode.ghostWallEdges = [];
         state.buildMode.canPlace = false;
         return;
       }
 
       state.buildMode.ghostTile = tile;
       state.buildMode.ghostTiles = tile ? [tile] : [];
+      state.buildMode.ghostWallEdge = null;
+      state.buildMode.ghostWallEdges = [];
       state.buildMode.canPlace = tile ? canPlaceSelectedBuilding(state, [tile]) : false;
     },
     updateBuildGhostTiles(tiles) {
       if (!state.buildMode.selectedBuildingId) {
         state.buildMode.ghostTile = null;
         state.buildMode.ghostTiles = [];
+        state.buildMode.ghostWallEdge = null;
+        state.buildMode.ghostWallEdges = [];
         state.buildMode.canPlace = false;
         return;
       }
 
       state.buildMode.ghostTiles = dedupeTiles(tiles);
       state.buildMode.ghostTile = state.buildMode.ghostTiles[0] ?? null;
+      state.buildMode.ghostWallEdge = null;
+      state.buildMode.ghostWallEdges = [];
       state.buildMode.canPlace = canPlaceSelectedBuilding(state, state.buildMode.ghostTiles);
+    },
+    updateBuildWallGhost(edge) {
+      if (!isWallEdgeBuilding(state.buildMode.selectedBuildingId)) {
+        state.buildMode.ghostWallEdge = null;
+        state.buildMode.ghostWallEdges = [];
+        state.buildMode.canPlace = false;
+        return;
+      }
+
+      state.buildMode.ghostTile = edge ? { x: edge.tileX, z: edge.tileZ } : null;
+      state.buildMode.ghostTiles = [];
+      state.buildMode.ghostWallEdge = edge;
+      state.buildMode.ghostWallEdges = edge ? [edge] : [];
+      state.buildMode.canPlace = edge ? canPlaceSelectedWallEdges(state, [edge]) : false;
+    },
+    updateBuildWallGhostEdges(edges) {
+      if (!isWallEdgeBuilding(state.buildMode.selectedBuildingId)) {
+        state.buildMode.ghostWallEdge = null;
+        state.buildMode.ghostWallEdges = [];
+        state.buildMode.canPlace = false;
+        return;
+      }
+
+      state.buildMode.ghostTile = edges[0] ? { x: edges[0].tileX, z: edges[0].tileZ } : null;
+      state.buildMode.ghostTiles = [];
+      state.buildMode.ghostWallEdges = dedupeWallEdges(edges);
+      state.buildMode.ghostWallEdge = state.buildMode.ghostWallEdges[0] ?? null;
+      state.buildMode.canPlace = canPlaceSelectedWallEdges(state, state.buildMode.ghostWallEdges);
     },
     update(deltaSeconds, input) {
       if (state.status === "dead") {
@@ -196,6 +269,9 @@ export function createGame(): HomesteadGame {
       }
 
       state.activeInteraction = findActiveInteraction(state);
+      if (state.workbenchOpen && state.activeInteraction?.kind !== "workbench") {
+        state.workbenchOpen = false;
+      }
 
       if (input.actionPressed && state.activeInteraction?.kind === "tree") {
         beginTreeChop(state, state.activeInteraction.id);
@@ -222,8 +298,13 @@ export function createGame(): HomesteadGame {
         state.activeInteraction = findActiveInteraction(state);
       }
 
-      if (input.actionPressed && state.activeInteraction?.kind === "leanTo") {
-        sleepAtShelter(state, state.activeInteraction.id);
+      if (input.actionPressed && state.activeInteraction?.kind === "workbench") {
+        state.workbenchOpen = true;
+        state.activeInteraction = findActiveInteraction(state);
+      }
+
+      if (input.actionPressed && state.activeInteraction?.kind === "wallSegment") {
+        toggleGate(state, state.activeInteraction.id);
         state.activeInteraction = findActiveInteraction(state);
       }
 
@@ -239,6 +320,11 @@ export function createGame(): HomesteadGame {
 
       if (input.actionPressed && state.activeInteraction?.kind === "rabbitTrap") {
         collectRabbitTrap(state, state.activeInteraction.id);
+        state.activeInteraction = findActiveInteraction(state);
+      }
+
+      if (input.demolishPressed && state.activeInteraction) {
+        demolishStructure(state, state.activeInteraction.id);
         state.activeInteraction = findActiveInteraction(state);
       }
 
@@ -322,7 +408,7 @@ function findActiveInteraction(state: GameState): GameState["activeInteraction"]
       animal.position.x - state.player.position.x,
       animal.position.z - state.player.position.z,
     );
-    const huntRange = animal.kind === "rabbit" ? RABBIT_HUNT_RANGE : DEER_HUNT_RANGE;
+    const huntRange = getAnimalHuntRange(animal);
 
     if (distance < closestDistance && distance <= huntRange) {
       closestTree = null;
@@ -360,7 +446,7 @@ function findActiveInteraction(state: GameState): GameState["activeInteraction"]
       kind: "stockpile",
       label: "Deposit supplies",
       position: closestStructure.position,
-      progressLabel: `${getStoredResourceCount(state)}/${closestStructure.capacity} stored`,
+      progressLabel: `${getStoredResourceCount(state)}/${closestStructure.capacity} stored / X demolish`,
     };
   }
 
@@ -370,17 +456,27 @@ function findActiveInteraction(state: GameState): GameState["activeInteraction"]
       kind: "campfire",
       label: closestStructure.lit ? "Turn off fire" : "Light fire",
       position: closestStructure.position,
-      progressLabel: closestStructure.lit ? "Saving wood when off" : "Costs wood while lit",
+      progressLabel: closestStructure.lit ? "Saving wood when off / X demolish" : "Costs wood while lit / X demolish",
     };
   }
 
-  if (closestStructure?.kind === "leanTo") {
+  if (closestStructure?.kind === "workbench") {
     return {
       id: closestStructure.id,
-      kind: "leanTo",
-      label: isNight(state.time.hour) ? "Sleep until morning" : "Rest at shelter",
+      kind: "workbench",
+      label: "Use workbench",
       position: closestStructure.position,
-      progressLabel: isNight(state.time.hour) ? "Warm and safe through night" : "Available after dusk",
+      progressLabel: "Craft gear and shelter parts / X demolish",
+    };
+  }
+
+  if (closestStructure?.kind === "wallSegment") {
+    return {
+      id: closestStructure.id,
+      kind: "wallSegment",
+      label: getWallInteractionLabel(closestStructure),
+      position: closestStructure.position,
+      progressLabel: closestStructure.isGate ? "E toggle / X demolish" : "X demolish",
     };
   }
 
@@ -395,10 +491,10 @@ function findActiveInteraction(state: GameState): GameState["activeInteraction"]
       label: closestStructure.harvested ? "Replant food" : ready ? "Harvest food" : "Growing food",
       position: closestStructure.position,
       progressLabel: closestStructure.harvested
-        ? `Costs ${FARM_REPLANT_FOOD_COST} food`
+        ? `Costs ${FARM_REPLANT_FOOD_COST} food / X demolish`
         : ready
-          ? `Food +${FARM_FOOD_YIELD}`
-          : `${Math.round(growthRatio * 100)}% grown`,
+          ? `Food +${FARM_FOOD_YIELD} / X demolish`
+          : `${Math.round(growthRatio * 100)}% grown / X demolish`,
       progressRatio: ready ? 1 : growthRatio,
     };
   }
@@ -413,21 +509,26 @@ function findActiveInteraction(state: GameState): GameState["activeInteraction"]
         ? `Food +${TRAP_FOOD_YIELD} / Hide +${TRAP_HIDE_YIELD}`
         : isPlayerNear(closestStructure.position, state.player.position, RABBIT_TRAP_PLAYER_SCARE_RANGE)
           ? "Too much noise nearby"
-          : "Set and waiting",
+          : "Set and waiting / X demolish",
       progressRatio: closestStructure.sprung ? 1 : undefined,
     };
   }
 
   if (closestAnimal) {
-    const foodYield = closestAnimal.kind === "rabbit" ? RABBIT_FOOD_YIELD : DEER_FOOD_YIELD;
-    const hideYield = closestAnimal.kind === "rabbit" ? RABBIT_HIDE_YIELD : DEER_HIDE_YIELD;
+    const foodYield = getAnimalFoodYield(closestAnimal);
+    const hideYield = getAnimalHideYield(closestAnimal);
+    const cooldownSeconds = getAnimalHuntCooldownSeconds(closestAnimal);
     return {
       id: closestAnimal.id,
       kind: "animal",
-      label: closestAnimal.kind === "rabbit" ? "Hunt rabbit" : "Hunt deer",
+      label: `Hunt ${labelAnimalKind(closestAnimal)}`,
       position: closestAnimal.position,
       progressLabel: `Food +${foodYield} / Hide +${hideYield}`,
-      progressRatio: closestAnimal.huntProgress / closestAnimal.huntRequired,
+      progressRatio: calculateAnimalHealthRatio(closestAnimal),
+      cooldownLabel: closestAnimal.huntCooldownSeconds > 0 ? "Attack recovery" : "Attack ready",
+      cooldownRatio: cooldownSeconds > 0
+        ? 1 - closestAnimal.huntCooldownSeconds / cooldownSeconds
+        : 1,
     };
   }
 
@@ -438,7 +539,9 @@ function findActiveInteraction(state: GameState): GameState["activeInteraction"]
       label: "Gather stone",
       position: closestStone.position,
       progressLabel: `Stone +${closestStone.stoneAmount}`,
-      progressRatio: closestStone.mineProgress / closestStone.mineRequired,
+      progressRatio: state.activeWork?.kind === "stone" && state.activeWork.targetId === closestStone.id
+        ? closestStone.mineProgress / closestStone.mineRequired
+        : undefined,
     };
   }
 
@@ -459,7 +562,9 @@ function findActiveInteraction(state: GameState): GameState["activeInteraction"]
       label: "Chop tree",
       position: closestTree.position,
       progressLabel: `${Math.round((closestTree.chopProgress / closestTree.chopRequired) * 100)}%`,
-      progressRatio: closestTree.chopProgress / closestTree.chopRequired,
+      progressRatio: state.activeWork?.kind === "tree" && state.activeWork.targetId === closestTree.id
+        ? closestTree.chopProgress / closestTree.chopRequired
+        : undefined,
     };
   }
 
@@ -478,28 +583,33 @@ function getSelectedAnimalInteraction(state: GameState): GameState["activeIntera
     animal.position.x - state.player.position.x,
     animal.position.z - state.player.position.z,
   );
-  const trackRange = animal.kind === "rabbit" ? RABBIT_TRACK_RANGE : DEER_TRACK_RANGE;
+  const trackRange = getAnimalTrackRange(animal);
 
   if (distance > trackRange) {
     state.selectedAnimalId = null;
-    pushFeedback(state, animal.kind === "rabbit" ? "Lost rabbit" : "Lost deer", "warning");
+    pushFeedback(state, `Lost ${labelAnimalKind(animal)}`, "warning");
     return null;
   }
 
-  const huntRange = animal.kind === "rabbit" ? RABBIT_HUNT_RANGE : DEER_HUNT_RANGE;
-  const foodYield = animal.kind === "rabbit" ? RABBIT_FOOD_YIELD : DEER_FOOD_YIELD;
-  const hideYield = animal.kind === "rabbit" ? RABBIT_HIDE_YIELD : DEER_HIDE_YIELD;
+  const huntRange = getAnimalHuntRange(animal);
+  const foodYield = getAnimalFoodYield(animal);
+  const hideYield = getAnimalHideYield(animal);
+  const cooldownSeconds = getAnimalHuntCooldownSeconds(animal);
   const closeEnough = distance <= huntRange + 0.2;
 
   return {
     id: animal.id,
     kind: "animal",
     label: closeEnough
-      ? animal.kind === "rabbit" ? "Hunt rabbit" : "Hunt deer"
-      : animal.kind === "rabbit" ? "Tracking rabbit" : "Tracking deer",
+      ? `Hunt ${labelAnimalKind(animal)}`
+      : `Tracking ${labelAnimalKind(animal)}`,
     position: animal.position,
     progressLabel: closeEnough ? `Food +${foodYield} / Hide +${hideYield}` : "Too far",
-    progressRatio: animal.huntProgress / animal.huntRequired,
+    progressRatio: calculateAnimalHealthRatio(animal),
+    cooldownLabel: animal.huntCooldownSeconds > 0 ? "Attack recovery" : "Attack ready",
+    cooldownRatio: cooldownSeconds > 0
+      ? 1 - animal.huntCooldownSeconds / cooldownSeconds
+      : 1,
   };
 }
 
@@ -518,7 +628,7 @@ function selectAnimalAtPosition(state: GameState, position: { x: number; z: numb
 
     const pointerDistance = Math.hypot(animal.position.x - position.x, animal.position.z - position.z);
     const playerDistance = Math.hypot(animal.position.x - state.player.position.x, animal.position.z - state.player.position.z);
-    const trackRange = animal.kind === "rabbit" ? RABBIT_TRACK_RANGE : DEER_TRACK_RANGE;
+    const trackRange = getAnimalTrackRange(animal);
 
     if (pointerDistance <= ANIMAL_CURSOR_SELECT_RANGE && playerDistance <= trackRange && pointerDistance < closestDistance) {
       selectedAnimal = animal;
@@ -790,6 +900,19 @@ function updateAnimals(state: GameState, deltaSeconds: number): void {
       continue;
     }
 
+    if (animal.attackCooldownSeconds > 0) {
+      animal.attackCooldownSeconds = Math.max(0, animal.attackCooldownSeconds - deltaSeconds);
+    }
+
+    if (animal.huntCooldownSeconds > 0) {
+      animal.huntCooldownSeconds = Math.max(0, animal.huntCooldownSeconds - deltaSeconds);
+    }
+
+    if (animal.kind === "wolf") {
+      updateWolf(state, animal, deltaSeconds);
+      continue;
+    }
+
     const distanceToPlayer = Math.hypot(
       animal.position.x - state.player.position.x,
       animal.position.z - state.player.position.z,
@@ -828,6 +951,87 @@ function updateAnimals(state: GameState, deltaSeconds: number): void {
 
     moveAnimal(state, animal, moveX, moveZ, speed * deltaSeconds);
     animal.facingRadians = rotateTowardAngle(animal.facingRadians, animal.targetFacingRadians, deltaSeconds * 5.8);
+  }
+}
+
+function updateWolf(state: GameState, wolf: AnimalEntity, deltaSeconds: number): void {
+  const distanceToPlayer = Math.hypot(
+    wolf.position.x - state.player.position.x,
+    wolf.position.z - state.player.position.z,
+  );
+  const nearbyFire = findNearestLitCampfire(state, wolf.position, WOLF_FIRE_FEAR_RANGE);
+  let speed = 0.62;
+  let moveX = 0;
+  let moveZ = 0;
+
+  if (nearbyFire) {
+    const fireDistance = Math.max(0.001, nearbyFire.distance);
+    moveX = (wolf.position.x - nearbyFire.position.x) / fireDistance;
+    moveZ = (wolf.position.z - nearbyFire.position.z) / fireDistance;
+    speed = 4.45;
+    wolf.huntProgress = Math.max(0, wolf.huntProgress - deltaSeconds * 0.55);
+  } else if (distanceToPlayer <= WOLF_AGGRO_RANGE) {
+    const playerDirectionX = distanceToPlayer > 0.001
+      ? (state.player.position.x - wolf.position.x) / distanceToPlayer
+      : Math.sin(wolf.facingRadians);
+    const playerDirectionZ = distanceToPlayer > 0.001
+      ? (state.player.position.z - wolf.position.z) / distanceToPlayer
+      : Math.cos(wolf.facingRadians);
+    wolf.targetFacingRadians = Math.atan2(
+      playerDirectionX,
+      playerDirectionZ,
+    );
+    maybeWolfAttack(state, wolf, distanceToPlayer);
+
+    if (distanceToPlayer < WOLF_PERSONAL_SPACE) {
+      moveX = -playerDirectionX;
+      moveZ = -playerDirectionZ;
+      speed = 1.9;
+    } else if (distanceToPlayer > WOLF_ATTACK_RANGE) {
+      moveX = playerDirectionX;
+      moveZ = playerDirectionZ;
+      speed = distanceToPlayer <= 3.2 ? 3.2 : 2.55;
+    } else {
+      speed = 0;
+    }
+  } else {
+    wolf.wanderSeconds -= deltaSeconds;
+
+    if (wolf.wanderSeconds <= 0) {
+      const seed = hash01(wolf.position.x + state.time.elapsedSeconds * 0.05, wolf.position.z + wolf.home.z);
+      const homeAngle = Math.atan2(wolf.home.x - wolf.position.x, wolf.home.z - wolf.position.z);
+      const homeDistance = Math.hypot(wolf.home.x - wolf.position.x, wolf.home.z - wolf.position.z);
+      wolf.wanderAngle = homeDistance > 6.5
+        ? homeAngle
+        : seed * Math.PI * 2;
+      wolf.wanderSeconds = 1.8 + seed * 3.6;
+    }
+
+    moveX = Math.sin(wolf.wanderAngle);
+    moveZ = Math.cos(wolf.wanderAngle);
+    wolf.huntProgress = Math.max(0, wolf.huntProgress - deltaSeconds * 0.28);
+  }
+
+  moveAnimal(state, wolf, moveX, moveZ, speed * deltaSeconds);
+  wolf.facingRadians = rotateTowardAngle(wolf.facingRadians, wolf.targetFacingRadians, deltaSeconds * 7.5);
+}
+
+function maybeWolfAttack(state: GameState, wolf: AnimalEntity, distanceToPlayer: number): void {
+  if (distanceToPlayer > WOLF_ATTACK_RANGE || wolf.attackCooldownSeconds > 0) {
+    return;
+  }
+
+  wolf.attackCooldownSeconds = WOLF_ATTACK_COOLDOWN_SECONDS;
+  state.survival.health = clamp(state.survival.health - WOLF_ATTACK_DAMAGE, 0, state.survival.maxHealth);
+  state.survival.stamina = clamp(state.survival.stamina - 14, 0, state.survival.maxStamina);
+  pushFeedback(state, "Wolf bite", "warning");
+
+  if (state.survival.health <= 0 && state.status !== "dead") {
+    state.survival.health = 0;
+    state.activeWork = null;
+    state.activeInteraction = null;
+    state.status = "dead";
+    pushFeedback(state, "Killed by wolves", "warning");
   }
 }
 
@@ -910,25 +1114,31 @@ function huntAnimal(state: GameState, animalId: string): void {
     return;
   }
 
+  if (animal.huntCooldownSeconds > 0) {
+    state.selectedAnimalId = animal.id;
+    return;
+  }
+
   const distance = Math.hypot(
     animal.position.x - state.player.position.x,
     animal.position.z - state.player.position.z,
   );
-  const huntRange = animal.kind === "rabbit" ? RABBIT_HUNT_RANGE : DEER_HUNT_RANGE;
+  const huntRange = getAnimalHuntRange(animal);
 
   if (distance > huntRange + 0.2) {
-    pushFeedback(state, animal.kind === "rabbit" ? "Rabbit escaped" : "Deer bolted", "warning");
+    pushFeedback(state, `${capitalize(labelAnimalKind(animal))} escaped`, "warning");
     return;
   }
 
-  const progress = animal.kind === "rabbit" ? RABBIT_HUNT_PROGRESS_PER_ACTION : DEER_HUNT_PROGRESS_PER_ACTION;
+  const progress = getAnimalHuntProgressPerAction(animal);
   animal.huntProgress = clamp(animal.huntProgress + progress, 0, animal.huntRequired);
+  animal.huntCooldownSeconds = getAnimalHuntCooldownSeconds(animal);
   animal.wanderSeconds = 0;
-  spendStamina(state, calculateActionStaminaCost(state, animal.kind === "rabbit" ? 6 : 12));
+  spendStamina(state, calculateActionStaminaCost(state, getAnimalHuntStaminaCost(animal)));
 
   if (animal.huntProgress < animal.huntRequired) {
     state.selectedAnimalId = animal.id;
-    pushFeedback(state, animal.kind === "rabbit" ? "Rabbit wounded" : "Deer wounded", "warning");
+    pushFeedback(state, `${capitalize(labelAnimalKind(animal))} wounded`, "warning");
     return;
   }
 
@@ -936,8 +1146,8 @@ function huntAnimal(state: GameState, animalId: string): void {
   state.selectedAnimalId = null;
   gatherAnimalYields(
     state,
-    animal.kind === "rabbit" ? RABBIT_FOOD_YIELD : DEER_FOOD_YIELD,
-    animal.kind === "rabbit" ? RABBIT_HIDE_YIELD : DEER_HIDE_YIELD,
+    getAnimalFoodYield(animal),
+    getAnimalHideYield(animal),
   );
 }
 
@@ -958,6 +1168,126 @@ function collectRabbitTrap(state: GameState, trapId: string): void {
   trap.sprung = false;
   resetRabbitTrapCheck(trap);
   gatherAnimalYields(state, TRAP_FOOD_YIELD, TRAP_HIDE_YIELD);
+}
+
+function toggleGate(state: GameState, wallId: string): void {
+  const gate = state.structures.find(
+    (structure): structure is WallSegmentStructure => (
+      structure.id === wallId && structure.kind === "wallSegment" && structure.isGate
+    ),
+  );
+
+  if (!gate) {
+    return;
+  }
+
+  gate.open = !gate.open;
+  const label = gate.barrierKind === "wall" ? "Door" : "Gate";
+  pushFeedback(state, gate.open ? `${label} opened` : `${label} closed`, "wood");
+}
+
+function craftWorkbenchRecipe(state: GameState, recipeId: WorkbenchRecipeId): void {
+  if (!hasWorkbench(state)) {
+    pushFeedback(state, "Need workbench", "warning");
+    return;
+  }
+
+  if (isWallEdgeBuilding(recipeId)) {
+    state.workbenchOpen = false;
+    state.buildMode.selectedBuildingId = recipeId;
+    state.buildMode.ghostTile = null;
+    state.buildMode.ghostTiles = [];
+    state.buildMode.ghostWallEdge = null;
+    state.buildMode.ghostWallEdges = [];
+    state.buildMode.canPlace = false;
+    pushFeedback(state, `Placing ${getBuildingDefinition(recipeId).name.toLowerCase()}`, "wood");
+    return;
+  }
+
+  if (state.crafted.winterCoat) {
+    pushFeedback(state, "Winter coat already made", "warning");
+    return;
+  }
+
+  if (countAvailableResource(state, "hide") < WINTER_COAT_HIDE_COST) {
+    pushFeedback(state, `Need ${WINTER_COAT_HIDE_COST} hide`, "warning");
+    return;
+  }
+
+  consumeResource(state, "hide", WINTER_COAT_HIDE_COST);
+  state.crafted.winterCoat = true;
+  state.activeBuffs.winterCoat = true;
+  pushFeedback(state, "Winter coat crafted", "hide");
+}
+
+function demolishStructure(state: GameState, structureId: string): void {
+  const index = state.structures.findIndex((structure) => structure.id === structureId);
+
+  if (index < 0) {
+    return;
+  }
+
+  const [structure] = state.structures.splice(index, 1);
+
+  if (structure.kind !== "wallSegment") {
+    freeStructureTile(state, structure.id);
+  }
+
+  if (structure.kind === "workbench") {
+    state.workbenchOpen = false;
+    if (isWallEdgeBuilding(state.buildMode.selectedBuildingId)) {
+      state.buildMode.selectedBuildingId = null;
+      state.buildMode.ghostWallEdge = null;
+      state.buildMode.ghostWallEdges = [];
+      state.buildMode.canPlace = false;
+    }
+  }
+
+  pushFeedback(state, `${labelStructure(structure)} demolished`, "warning");
+}
+
+function labelStructure(structure: Structure): string {
+  if (structure.kind === "stockpile") {
+    return "Storage";
+  }
+
+  if (structure.kind === "campfire") {
+    return "Campfire";
+  }
+
+  if (structure.kind === "workbench") {
+    return "Workbench";
+  }
+
+  if (structure.kind === "wallSegment") {
+    if (structure.barrierKind === "wall") {
+      return structure.isGate ? "Door" : "Shelter wall";
+    }
+
+    return structure.isGate ? "Fence gate" : "Fence";
+  }
+
+  if (structure.kind === "farmPlot") {
+    return "Farm";
+  }
+
+  return "Trap";
+}
+
+function getWallInteractionLabel(wall: WallSegmentStructure): string {
+  if (wall.barrierKind === "wall") {
+    if (wall.isGate) {
+      return wall.open ? "Close door" : "Open door";
+    }
+
+    return "Shelter wall";
+  }
+
+  if (wall.isGate) {
+    return wall.open ? "Close fence gate" : "Open fence gate";
+  }
+
+  return "Fence";
 }
 
 function gatherAnimalYields(state: GameState, food: number, hide: number): void {
@@ -1035,34 +1365,6 @@ function burnCampfireWood(
     || hasNearbyStockpile(state, campfire.position)) {
     pushFeedback(state, "Fire went out", "warning");
   }
-}
-
-function sleepAtShelter(state: GameState, leanToId: string): void {
-  const shelter = state.structures.find(
-    (structure) => structure.id === leanToId && structure.kind === "leanTo",
-  );
-
-  if (!shelter) {
-    return;
-  }
-
-  if (!isNight(state.time.hour)) {
-    pushFeedback(state, "Shelter ready after dusk", "warning");
-    return;
-  }
-
-  const currentDayStart = Math.floor(state.time.elapsedSeconds / DAY_LENGTH_SECONDS) * DAY_LENGTH_SECONDS;
-  const wakeOffset = (SLEEP_WAKE_HOUR / 24) * DAY_LENGTH_SECONDS;
-  const wakeTime = state.time.hour >= SLEEP_START_HOUR
-    ? currentDayStart + DAY_LENGTH_SECONDS + wakeOffset
-    : currentDayStart + wakeOffset;
-
-  state.activeWork = null;
-  state.time = createTimeState(wakeTime);
-  state.survival.warmth = Math.max(state.survival.warmth, state.survival.maxWarmth * 0.9);
-  state.survival.stamina = Math.max(state.survival.stamina, state.survival.maxStamina * 0.94);
-  state.survival.health = clamp(state.survival.health + 10, 0, state.survival.maxHealth);
-  pushFeedback(state, "Slept until morning", "wood");
 }
 
 function consumeAvailableWoodForFire(state: GameState, campfire: CampfireStructure): boolean {
@@ -1201,7 +1503,10 @@ function updateSurvival(
 ): void {
   const survival = state.survival;
   const shelterComfort = isPlayerNearShelter(state, state.player.position);
+  const fireWarmth = getNearbyFireWarmthInfluence(state) > 0.08;
+  state.activeBuffs.fireWarmth = fireWarmth;
   state.activeBuffs.shelterComfort = shelterComfort;
+  state.activeBuffs.winterCoat = state.crafted.winterCoat;
   autoConsumeFood(state);
 
   const hungerRatio = survival.hunger / survival.maxHunger;
@@ -1220,14 +1525,15 @@ function updateSurvival(
   const warmthDelta = (targetWarmth - survival.warmth) * 0.018 * warmthRate * deltaSeconds;
   const foodRecoveryFactor = hungerRatio < 0.8 ? hungerRatio * 0.45 : 0.36 + hungerRatio * 0.24;
   const wellFedBonus = survival.saturation > 0 || hungerRatio >= 0.95 ? 0.48 : hungerRatio >= 0.8 ? 0.16 : 0;
+  const fullAndWarmBonus = hungerRatio >= 0.9 && warmthRatio >= 0.75 ? 0.35 : 0;
   const foodReserveBonus = getTotalFoodCount(state) > 0 ? 0.22 : 0;
   const shelterStaminaBonus = shelterComfort && !isMoving && !isWorking ? 0.34 : 0;
   const weatherFatiguePenalty = calculateWeatherFatiguePenalty(state.time.weather);
   const staminaRecoveryFactor = Math.max(
-    0.04,
-    0.1 + foodRecoveryFactor + warmthRatio * 0.2 + wellFedBonus + foodReserveBonus + shelterStaminaBonus - weatherFatiguePenalty * 0.28,
+    0.06,
+    0.1 + foodRecoveryFactor + warmthRatio * 0.2 + wellFedBonus + fullAndWarmBonus + foodReserveBonus + shelterStaminaBonus - weatherFatiguePenalty * 0.28,
   );
-  const staminaRecoveryRate = isMoving ? 1.55 : 2.75;
+  const staminaRecoveryRate = isMoving ? 2.3 : 4.1;
   const weatherStaminaDrain = weatherFatiguePenalty * (isMoving || isWorking ? 1.25 : 0.25);
   const staminaDelta = isSprinting
     ? -calculateSprintStaminaCost(state) * deltaSeconds
@@ -1276,29 +1582,49 @@ function autoConsumeFood(state: GameState): void {
   }
 
   let ate = 0;
+  let ateFromInventory = 0;
+  let ateFromStorage = 0;
 
-  while (state.survival.hunger <= 95 && consumeAvailableFood(state)) {
+  while (state.survival.hunger <= 95) {
+    const source = consumeAvailableFood(state);
+
+    if (!source) {
+      break;
+    }
+
     state.survival.hunger = clamp(state.survival.hunger + 18, 0, state.survival.maxHunger);
     state.survival.saturation = clamp(state.survival.saturation + 18, 0, state.survival.maxSaturation);
     ate += 1;
+
+    if (source === "storage") {
+      ateFromStorage += 1;
+    } else {
+      ateFromInventory += 1;
+    }
   }
 
   if (ate > 0) {
-    pushFeedback(state, ate > 1 ? `Ate ${ate} food` : "Ate food", "food");
+    if (ateFromStorage > 0 && ateFromInventory === 0) {
+      pushFeedback(state, `Ate from storage -${ateFromStorage} food`, "food");
+    } else if (ateFromInventory > 0 && ateFromStorage === 0) {
+      pushFeedback(state, ateFromInventory > 1 ? `Ate ${ateFromInventory} food` : "Ate food", "food");
+    } else {
+      pushFeedback(state, `Ate ${ate} food, storage -${ateFromStorage}`, "food");
+    }
   }
 }
 
-function consumeAvailableFood(state: GameState): boolean {
+function consumeAvailableFood(state: GameState): "inventory" | "storage" | null {
   if (removeFromInventory(state.inventory, "food", 1) > 0) {
-    return true;
+    return "inventory";
   }
 
   if (isPlayerNearStockpile(state, state.player.position) && state.resources.food > 0) {
     state.resources.food -= 1;
-    return true;
+    return "storage";
   }
 
-  return false;
+  return null;
 }
 
 function consumeAvailableFoodForSeed(state: GameState): boolean {
@@ -1378,10 +1704,12 @@ function compactInventory(inventory: InventoryState): void {
 function calculateTargetWarmth(state: GameState): number {
   const daylightBonus = state.time.daylight * 10;
   const fireInfluence = getNearbyFireWarmthInfluence(state);
-  const weatherColdPenalty = calculateWeatherColdPenalty(state.time.weather) * (1 - fireInfluence * 0.72);
+  const coatWeatherProtection = state.crafted.winterCoat ? 0.38 : 0;
+  const coatTemperatureBonus = state.crafted.winterCoat ? WINTER_COAT_WARMTH_BONUS_F : 0;
+  const weatherColdPenalty = calculateWeatherColdPenalty(state.time.weather) * Math.max(0, 1 - fireInfluence * 0.72 - coatWeatherProtection);
   const fireTemperatureBonus = fireInfluence * 72;
   const fireComfortBonus = fireInfluence * 28;
-  const effectiveTemperature = state.time.temperatureF + daylightBonus + fireTemperatureBonus - weatherColdPenalty;
+  const effectiveTemperature = state.time.temperatureF + daylightBonus + fireTemperatureBonus + coatTemperatureBonus - weatherColdPenalty;
   const ambientTarget = ((effectiveTemperature - COMFORT_LOW_F) / (COMFORT_HIGH_F - COMFORT_LOW_F)) * 100 + fireComfortBonus;
   const fireSafeTarget = fireInfluence > 0 ? 48 + fireInfluence * 50 : 0;
   return clamp(Math.max(ambientTarget, fireSafeTarget), 0, 100);
@@ -1418,14 +1746,202 @@ function getNearbyFireWarmthInfluence(state: GameState): number {
   return influence;
 }
 
-function isPlayerNearShelter(state: GameState, position: { x: number; z: number }): boolean {
-  return state.structures.some(
-    (structure) => structure.kind === "leanTo" && isPlayerNear(structure.position, position, SHELTER_COMFORT_RANGE),
-  );
+function findNearestLitCampfire(
+  state: GameState,
+  position: { x: number; z: number },
+  range: number,
+): { position: { x: number; z: number }; distance: number } | null {
+  let closest = null as { position: { x: number; z: number }; distance: number } | null;
+
+  for (const structure of state.structures) {
+    if (structure.kind !== "campfire" || !structure.lit) {
+      continue;
+    }
+
+    const distance = Math.hypot(structure.position.x - position.x, structure.position.z - position.z);
+
+    if (distance <= range && (!closest || distance < closest.distance)) {
+      closest = {
+        position: structure.position,
+        distance,
+      };
+    }
+  }
+
+  return closest;
 }
 
-function isNight(hour: number): boolean {
-  return hour >= SLEEP_START_HOUR || hour < SLEEP_END_HOUR;
+function getAnimalHuntRange(animal: AnimalEntity): number {
+  if (animal.kind === "rabbit") {
+    return RABBIT_HUNT_RANGE;
+  }
+
+  if (animal.kind === "deer") {
+    return DEER_HUNT_RANGE;
+  }
+
+  return WOLF_HUNT_RANGE;
+}
+
+function getAnimalTrackRange(animal: AnimalEntity): number {
+  if (animal.kind === "rabbit") {
+    return RABBIT_TRACK_RANGE;
+  }
+
+  if (animal.kind === "deer") {
+    return DEER_TRACK_RANGE;
+  }
+
+  return WOLF_TRACK_RANGE;
+}
+
+function getAnimalHuntProgressPerAction(animal: AnimalEntity): number {
+  if (animal.kind === "rabbit") {
+    return RABBIT_HUNT_PROGRESS_PER_ACTION;
+  }
+
+  if (animal.kind === "deer") {
+    return DEER_HUNT_PROGRESS_PER_ACTION;
+  }
+
+  return WOLF_HUNT_PROGRESS_PER_ACTION;
+}
+
+function getAnimalHuntCooldownSeconds(animal: AnimalEntity): number {
+  if (animal.kind === "rabbit") {
+    return RABBIT_HUNT_COOLDOWN_SECONDS;
+  }
+
+  if (animal.kind === "deer") {
+    return DEER_HUNT_COOLDOWN_SECONDS;
+  }
+
+  return WOLF_HUNT_COOLDOWN_SECONDS;
+}
+
+function calculateAnimalHealthRatio(animal: AnimalEntity): number {
+  return clamp(1 - animal.huntProgress / animal.huntRequired, 0, 1);
+}
+
+function getAnimalHuntStaminaCost(animal: AnimalEntity): number {
+  if (animal.kind === "rabbit") {
+    return 6;
+  }
+
+  if (animal.kind === "deer") {
+    return 12;
+  }
+
+  return 15;
+}
+
+function getAnimalFoodYield(animal: AnimalEntity): number {
+  if (animal.kind === "rabbit") {
+    return RABBIT_FOOD_YIELD;
+  }
+
+  if (animal.kind === "deer") {
+    return DEER_FOOD_YIELD;
+  }
+
+  return WOLF_FOOD_YIELD;
+}
+
+function getAnimalHideYield(animal: AnimalEntity): number {
+  if (animal.kind === "rabbit") {
+    return RABBIT_HIDE_YIELD;
+  }
+
+  if (animal.kind === "deer") {
+    return DEER_HIDE_YIELD;
+  }
+
+  return WOLF_HIDE_YIELD;
+}
+
+function labelAnimalKind(animal: AnimalEntity): string {
+  return animal.kind === "wolf" ? "wolf" : animal.kind;
+}
+
+function capitalize(value: string): string {
+  return value.charAt(0).toUpperCase() + value.slice(1);
+}
+
+function isPlayerNearShelter(state: GameState, position: { x: number; z: number }): boolean {
+  const wallEdges = new Set<string>();
+
+  for (const structure of state.structures) {
+    if (structure.kind === "wallSegment" && structure.barrierKind === "wall" && !structure.open) {
+      wallEdges.add(wallEdgeKey(structure));
+    }
+  }
+
+  if (wallEdges.size < 4) {
+    return false;
+  }
+
+  const start = {
+    x: Math.round(position.x),
+    z: Math.round(position.z),
+  };
+
+  if (!isInWorldBounds(state, start)) {
+    return false;
+  }
+
+  const seen = new Set<string>();
+  const queue = [start];
+
+  while (queue.length > 0) {
+    const tile = queue.shift();
+
+    if (!tile) {
+      continue;
+    }
+
+    const key = tileKey(tile.x, tile.z);
+
+    if (seen.has(key)) {
+      continue;
+    }
+
+    seen.add(key);
+
+    if (tile.x <= 0 || tile.z <= 0 || tile.x >= state.world.width - 1 || tile.z >= state.world.depth - 1) {
+      return false;
+    }
+
+    for (const neighbor of getOpenNeighborTiles(tile, wallEdges)) {
+      queue.push(neighbor);
+    }
+  }
+
+  return true;
+}
+
+function getOpenNeighborTiles(
+  tile: { x: number; z: number },
+  wallEdges: Set<string>,
+): Array<{ x: number; z: number }> {
+  const neighbors: Array<{ x: number; z: number }> = [];
+
+  if (!wallEdges.has(wallEdgeKey({ tileX: tile.x, tileZ: tile.z, edge: "east" }))) {
+    neighbors.push({ x: tile.x + 1, z: tile.z });
+  }
+
+  if (!wallEdges.has(wallEdgeKey({ tileX: tile.x, tileZ: tile.z, edge: "west" }))) {
+    neighbors.push({ x: tile.x - 1, z: tile.z });
+  }
+
+  if (!wallEdges.has(wallEdgeKey({ tileX: tile.x, tileZ: tile.z, edge: "south" }))) {
+    neighbors.push({ x: tile.x, z: tile.z + 1 });
+  }
+
+  if (!wallEdges.has(wallEdgeKey({ tileX: tile.x, tileZ: tile.z, edge: "north" }))) {
+    neighbors.push({ x: tile.x, z: tile.z - 1 });
+  }
+
+  return neighbors;
 }
 
 function calculateSprintStaminaCost(state: GameState): number {
@@ -1551,7 +2067,7 @@ function resolveTerrainMovement(
   current: { x: number; z: number },
   next: { x: number; z: number },
 ): { x: number; z: number } {
-  if (isWalkable(state, next)) {
+  if (isWalkable(state, next) && !isWallBlockingMovement(state, current, next)) {
     return next;
   }
 
@@ -1560,7 +2076,7 @@ function resolveTerrainMovement(
     z: current.z,
   };
 
-  if (isWalkable(state, xOnly)) {
+  if (isWalkable(state, xOnly) && !isWallBlockingMovement(state, current, xOnly)) {
     return xOnly;
   }
 
@@ -1569,7 +2085,7 @@ function resolveTerrainMovement(
     z: next.z,
   };
 
-  if (isWalkable(state, zOnly)) {
+  if (isWalkable(state, zOnly) && !isWallBlockingMovement(state, current, zOnly)) {
     return zOnly;
   }
 
@@ -1584,8 +2100,53 @@ function isWalkable(state: GameState, position: { x: number; z: number }): boole
   return tile?.terrain !== "water";
 }
 
+function isWallBlockingMovement(
+  state: GameState,
+  current: { x: number; z: number },
+  next: { x: number; z: number },
+): boolean {
+  const currentTile = {
+    x: Math.round(current.x),
+    z: Math.round(current.z),
+  };
+  const nextTile = {
+    x: Math.round(next.x),
+    z: Math.round(next.z),
+  };
+
+  if (currentTile.x === nextTile.x && currentTile.z === nextTile.z) {
+    return false;
+  }
+
+  const wallEdges = new Set<string>();
+
+  for (const structure of state.structures) {
+    if (structure.kind === "wallSegment" && !structure.open) {
+      wallEdges.add(wallEdgeKey(structure));
+    }
+  }
+
+  if (nextTile.x > currentTile.x && wallEdges.has(wallEdgeKey({ tileX: currentTile.x, tileZ: currentTile.z, edge: "east" }))) {
+    return true;
+  }
+
+  if (nextTile.x < currentTile.x && wallEdges.has(wallEdgeKey({ tileX: currentTile.x, tileZ: currentTile.z, edge: "west" }))) {
+    return true;
+  }
+
+  if (nextTile.z > currentTile.z && wallEdges.has(wallEdgeKey({ tileX: currentTile.x, tileZ: currentTile.z, edge: "south" }))) {
+    return true;
+  }
+
+  return nextTile.z < currentTile.z && wallEdges.has(wallEdgeKey({ tileX: currentTile.x, tileZ: currentTile.z, edge: "north" }));
+}
+
 function getStructureCollisionRadius(structure: Structure): number {
   if (structure.kind === "farmPlot") {
+    return 0;
+  }
+
+  if (structure.kind === "wallSegment") {
     return 0;
   }
 
@@ -1611,19 +2172,27 @@ function placeSelectedBuilding(state: GameState): void {
     return;
   }
 
+  const wallEdges = isWallEdgeBuilding(selectedBuildingId)
+    ? state.buildMode.ghostWallEdges.length > 0
+      ? state.buildMode.ghostWallEdges
+      : state.buildMode.ghostWallEdge
+        ? [state.buildMode.ghostWallEdge]
+        : []
+    : [];
   const tiles = state.buildMode.ghostTiles.length > 0
     ? state.buildMode.ghostTiles
     : state.buildMode.ghostTile
       ? [state.buildMode.ghostTile]
       : [];
 
-  if (tiles.length === 0 || !canPlace) {
+  if ((isWallEdgeBuilding(selectedBuildingId) ? wallEdges.length === 0 : tiles.length === 0) || !canPlace) {
     pushFeedback(state, "Cannot place there", "warning");
     return;
   }
 
   const definition = getBuildingDefinition(selectedBuildingId);
-  const tileCount = selectedBuildingId === "farm-plot" ? tiles.length : 1;
+  const buildCount = isWallEdgeBuilding(selectedBuildingId) ? wallEdges.length : tiles.length;
+  const tileCount = getBuildTileCostMultiplier(selectedBuildingId, buildCount);
 
   if (!canAffordCost(state, definition.cost, tileCount)) {
     pushFeedback(state, "Need resources", "warning");
@@ -1632,20 +2201,27 @@ function placeSelectedBuilding(state: GameState): void {
 
   consumeBuildingCost(state, definition.cost, tileCount);
 
-  const structures = selectedBuildingId === "farm-plot"
+  const structures = isWallEdgeBuilding(selectedBuildingId)
+    ? wallEdges.map((edge) => createWallSegmentFromEdge(edge, selectedBuildingId))
+    : selectedBuildingId === "farm-plot"
     ? tiles.map((tile) => createStructureFromBuilding(selectedBuildingId, tile))
     : [createStructureFromBuilding(selectedBuildingId, tiles[0])];
 
   for (const structure of structures) {
     state.structures.push(structure);
-    occupyStructureTile(state, structure);
+
+    if (structure.kind !== "wallSegment") {
+      occupyStructureTile(state, structure);
+    }
   }
 
   state.buildMode.selectedBuildingId = null;
   state.buildMode.ghostTile = null;
   state.buildMode.ghostTiles = [];
+  state.buildMode.ghostWallEdge = null;
+  state.buildMode.ghostWallEdges = [];
   state.buildMode.canPlace = false;
-  pushFeedback(state, selectedBuildingId === "farm-plot" ? `Farm x${structures.length} planted` : `${definition.name} built`, "wood");
+  pushFeedback(state, getBuildFeedbackLabel(selectedBuildingId, definition.name, structures.length), "wood");
 }
 
 function canPlaceSelectedBuilding(state: GameState, tiles: Array<{ x: number; z: number }>): boolean {
@@ -1653,17 +2229,84 @@ function canPlaceSelectedBuilding(state: GameState, tiles: Array<{ x: number; z:
     return false;
   }
 
-  const definition = getBuildingDefinition(state.buildMode.selectedBuildingId);
-  const selectedTiles = state.buildMode.selectedBuildingId === "farm-plot" ? dedupeTiles(tiles) : tiles.slice(0, 1);
+  const buildingId = state.buildMode.selectedBuildingId;
+
+  if (isWallEdgeBuilding(buildingId)) {
+    return canPlaceSelectedWallEdges(state, state.buildMode.ghostWallEdges);
+  }
+
+  const definition = getBuildingDefinition(buildingId);
+  const selectedTiles = buildingId === "farm-plot"
+    ? dedupeTiles(tiles)
+    : tiles.slice(0, 1);
 
   return selectedTiles.length > 0
     && selectedTiles.every((tile) => isBuildableTile(state, tile))
-    && canAffordCost(state, definition.cost, state.buildMode.selectedBuildingId === "farm-plot" ? selectedTiles.length : 1);
+    && canAffordCost(state, definition.cost, getBuildTileCostMultiplier(buildingId, selectedTiles.length));
+}
+
+function canPlaceSelectedWallEdges(state: GameState, edges: WallEdgePlacement[]): boolean {
+  if (!isWallEdgeBuilding(state.buildMode.selectedBuildingId)) {
+    return false;
+  }
+
+  if (!hasWorkbench(state)) {
+    return false;
+  }
+
+  const selectedEdges = dedupeWallEdges(edges);
+  const definition = getBuildingDefinition(state.buildMode.selectedBuildingId);
+
+  return selectedEdges.length > 0
+    && selectedEdges.every((edge) => isBuildableWallEdge(state, edge))
+    && canAffordCost(state, definition.cost, selectedEdges.length);
 }
 
 function isBuildableTile(state: GameState, tile: { x: number; z: number }): boolean {
   const targetTile = state.world.tiles.find((candidate) => candidate.x === tile.x && candidate.z === tile.z);
-  return Boolean(targetTile?.buildable && !targetTile.occupiedBy);
+  const playerTile = {
+    x: Math.round(state.player.position.x),
+    z: Math.round(state.player.position.z),
+  };
+  return Boolean(targetTile?.buildable && !targetTile.occupiedBy && (tile.x !== playerTile.x || tile.z !== playerTile.z));
+}
+
+function isBuildableWallEdge(state: GameState, edge: WallEdgePlacement): boolean {
+  const targetTile = state.world.tiles.find((candidate) => candidate.x === edge.tileX && candidate.z === edge.tileZ);
+  return Boolean(targetTile && targetTile.terrain !== "water" && !hasWallEdge(state, edge));
+}
+
+function hasWorkbench(state: GameState): boolean {
+  return state.structures.some((structure) => structure.kind === "workbench");
+}
+
+function isInWorldBounds(state: GameState, tile: { x: number; z: number }): boolean {
+  return tile.x >= 0 && tile.z >= 0 && tile.x < state.world.width && tile.z < state.world.depth;
+}
+
+function tileKey(x: number, z: number): string {
+  return `${x}:${z}`;
+}
+
+function wallEdgeKey(edge: Pick<WallEdgePlacement, "tileX" | "tileZ" | "edge">): string {
+  if (edge.edge === "east") {
+    return `v:${edge.tileX + 1}:${edge.tileZ}`;
+  }
+
+  if (edge.edge === "west") {
+    return `v:${edge.tileX}:${edge.tileZ}`;
+  }
+
+  if (edge.edge === "south") {
+    return `h:${edge.tileX}:${edge.tileZ + 1}`;
+  }
+
+  return `h:${edge.tileX}:${edge.tileZ}`;
+}
+
+function hasWallEdge(state: GameState, edge: WallEdgePlacement): boolean {
+  const key = wallEdgeKey(edge);
+  return state.structures.some((structure) => structure.kind === "wallSegment" && wallEdgeKey(structure) === key);
 }
 
 function canAffordCost(state: GameState, cost: Partial<Record<InventoryItem, number>>, multiplier: number): boolean {
@@ -1709,6 +2352,14 @@ function createStructureFromBuilding(buildingId: BuildingId, tile: { x: number; 
     };
   }
 
+  if (buildingId === "workbench") {
+    return {
+      id: suffix,
+      kind: "workbench",
+      position,
+    };
+  }
+
   if (buildingId === "rabbit-trap") {
     return {
       id: suffix,
@@ -1733,17 +2384,101 @@ function createStructureFromBuilding(buildingId: BuildingId, tile: { x: number; 
     };
   }
 
+  if (isWallEdgeBuilding(buildingId)) {
+    return createWallSegmentFromEdge({
+      tileX: tile.x,
+      tileZ: tile.z,
+      edge: "north",
+    }, buildingId);
+  }
+
+  throw new Error(`Unhandled building id: ${buildingId}`);
+}
+
+function createWallSegmentFromEdge(edge: WallEdgePlacement, buildingId: Extract<BuildingId, "fence" | "fence-gate" | "wall-segment" | "door">): Structure {
+  const position = getWallEdgePosition(edge);
+  const isGate = isGateBuilding(buildingId);
+  const barrierKind = buildingId === "wall-segment" || buildingId === "door" ? "wall" : "fence";
   return {
-    id: suffix,
-    kind: "leanTo",
+    id: `${buildingId}-${wallEdgeKey(edge)}-${Date.now()}`,
+    kind: "wallSegment",
+    barrierKind,
+    tileX: edge.tileX,
+    tileZ: edge.tileZ,
+    edge: edge.edge,
+    isGate,
+    open: false,
     position,
   };
+}
+
+function getWallEdgePosition(edge: WallEdgePlacement): { x: number; z: number } {
+  if (edge.edge === "north") {
+    return { x: edge.tileX, z: edge.tileZ - 0.5 };
+  }
+
+  if (edge.edge === "south") {
+    return { x: edge.tileX, z: edge.tileZ + 0.5 };
+  }
+
+  if (edge.edge === "east") {
+    return { x: edge.tileX + 0.5, z: edge.tileZ };
+  }
+
+  return { x: edge.tileX - 0.5, z: edge.tileZ };
+}
+
+function getBuildTileCostMultiplier(buildingId: BuildingId, tileCount: number): number {
+  return buildingId === "farm-plot" || isWallEdgeBuilding(buildingId) ? tileCount : 1;
+}
+
+function getBuildFeedbackLabel(buildingId: BuildingId, name: string, count: number): string {
+  if (buildingId === "farm-plot") {
+    return `Farm x${count} planted`;
+  }
+
+  if (buildingId === "wall-segment") {
+    return count > 1 ? `Wall x${count} built` : "Wall built";
+  }
+
+  if (buildingId === "door") {
+    return count > 1 ? `Door x${count} built` : "Door built";
+  }
+
+  if (buildingId === "fence") {
+    return count > 1 ? `Fence x${count} built` : "Fence built";
+  }
+
+  if (buildingId === "fence-gate") {
+    return count > 1 ? `Fence gate x${count} built` : "Fence gate built";
+  }
+
+  return `${name} built`;
+}
+
+function isWallEdgeBuilding(buildingId: BuildingId | WorkbenchRecipeId | null): buildingId is "fence" | "fence-gate" | "wall-segment" | "door" {
+  return buildingId === "fence" || buildingId === "fence-gate" || buildingId === "wall-segment" || buildingId === "door";
+}
+
+function isGateBuilding(buildingId: BuildingId): boolean {
+  return buildingId === "fence-gate" || buildingId === "door";
 }
 
 function countInventoryResource(state: GameState, item: InventoryItem): number {
   return state.inventory.slots.reduce((sum, slot) => (
     slot.item === item ? sum + slot.quantity : sum
   ), 0);
+}
+
+function countAvailableResource(state: GameState, item: InventoryItem): number {
+  return countInventoryResource(state, item) + state.resources[item];
+}
+
+function consumeResource(state: GameState, item: InventoryItem, amount: number): void {
+  let remaining = amount;
+  const fromInventory = removeFromInventory(state.inventory, item, remaining);
+  remaining -= fromInventory;
+  state.resources[item] = Math.max(0, state.resources[item] - remaining);
 }
 
 function dedupeTiles(tiles: Array<{ x: number; z: number }>): Array<{ x: number; z: number }> {
@@ -1758,6 +2493,23 @@ function dedupeTiles(tiles: Array<{ x: number; z: number }>): Array<{ x: number;
 
     seen.add(key);
     deduped.push(tile);
+  }
+
+  return deduped;
+}
+
+function dedupeWallEdges(edges: WallEdgePlacement[]): WallEdgePlacement[] {
+  const seen = new Set<string>();
+  const deduped: WallEdgePlacement[] = [];
+
+  for (const edge of edges) {
+    const key = wallEdgeKey(edge);
+    if (seen.has(key)) {
+      continue;
+    }
+
+    seen.add(key);
+    deduped.push(edge);
   }
 
   return deduped;
@@ -1789,13 +2541,24 @@ function pushFeedback(
   label: string,
   tone: GameState["feedbackMessages"][number]["tone"],
 ): void {
+  const id = nextFeedbackId;
   state.feedbackMessages.push({
-    id: nextFeedbackId,
+    id,
     label,
     tone,
     ageSeconds: 0,
     durationSeconds: 1.1,
   });
+  state.activityLog.unshift({
+    id,
+    label,
+    tone,
+  });
+
+  if (state.activityLog.length > MAX_ACTIVITY_LOG_ENTRIES) {
+    state.activityLog.length = MAX_ACTIVITY_LOG_ENTRIES;
+  }
+
   nextFeedbackId += 1;
 }
 
@@ -1815,6 +2578,15 @@ function freeOccupiedTile(state: GameState, entityId: string): void {
   if (tile) {
     tile.occupiedBy = undefined;
     tile.terrain = "grass";
+    tile.buildable = true;
+  }
+}
+
+function freeStructureTile(state: GameState, entityId: string): void {
+  const tile = state.world.tiles.find((candidate) => candidate.occupiedBy === entityId);
+
+  if (tile) {
+    tile.occupiedBy = undefined;
     tile.buildable = true;
   }
 }

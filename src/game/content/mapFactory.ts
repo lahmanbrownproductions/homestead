@@ -124,6 +124,10 @@ export function createStartingMap(): WorldState {
       if (shouldPlaceDeer(x, z, tile.terrain, distanceFromCenter)) {
         animals.push(createAnimal("deer", x, z));
       }
+
+      if (shouldPlaceWolf(x, z, tile.terrain, distanceFromCenter)) {
+        animals.push(createAnimal("wolf", x, z));
+      }
     }
   }
 
@@ -250,6 +254,17 @@ function shouldPlaceDeer(x: number, z: number, terrain: TileTerrain, distanceFro
   return hash01(x, z, 97) < habitat * (0.35 + wildness);
 }
 
+function shouldPlaceWolf(x: number, z: number, terrain: TileTerrain, distanceFromCenter: number): boolean {
+  if (terrain !== "forest" && terrain !== "pine") {
+    return false;
+  }
+
+  const habitat = terrain === "pine" ? 0.003 : 0.002;
+  const wildness = smoothstep(CLEARING_RADIUS + 16, 34, distanceFromCenter);
+  const denPatch = smoothstep(0.45, 2.35, noise2d(x - 18, z + 27, 0.14));
+  return hash01(x, z, 131) < habitat * (0.22 + wildness + denPatch * 0.35);
+}
+
 function createAnimal(kind: AnimalEntity["kind"], x: number, z: number): AnimalEntity {
   const offsetX = (hash01(x, z, 101) - 0.5) * 0.46;
   const offsetZ = (hash01(x, z, 103) - 0.5) * 0.46;
@@ -271,7 +286,9 @@ function createAnimal(kind: AnimalEntity["kind"], x: number, z: number): AnimalE
     wanderAngle,
     wanderSeconds: 0,
     huntProgress: 0,
-    huntRequired: kind === "rabbit" ? 2.1 : 5.6,
+    huntRequired: kind === "rabbit" ? 2.1 : kind === "deer" ? 5.6 : 7.4,
+    huntCooldownSeconds: 0,
+    attackCooldownSeconds: 0,
     harvested: false,
   };
 }

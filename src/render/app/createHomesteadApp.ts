@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import type { HomesteadGame } from "../../game/createGame";
 import { createInputController } from "../../game/input/actions";
+import type { WallEdgePlacement } from "../../game/types";
 import type { Hud } from "../../ui/hud/createHud";
 import { createWorldLights } from "../lights/createWorldLights";
 import { createWorldMaterials } from "../materials/worldMaterials";
@@ -31,7 +32,8 @@ export function createHomesteadApp({ game, hud, onGameOver }: HomesteadAppOption
   const worldView = createWorld(game.state.world, game.state.structures, materials);
   const worldLights = createWorldLights();
   let gameOverShown = false;
-  let farmDragStart: { x: number; z: number } | null = null;
+  let buildDragStart: { x: number; z: number } | null = null;
+  let wallDragStart: WallEdgePlacement | null = null;
 
   scene.add(worldLights.group);
   scene.add(worldView.group);
@@ -62,21 +64,39 @@ export function createHomesteadApp({ game, hud, onGameOver }: HomesteadAppOption
         z: Math.round(groundPoint.z),
       }
       : null;
+    const hoveredWallEdge = groundPoint ? getWallEdgeFromGroundPoint(groundPoint) : null;
     const buildingId = game.state.buildMode.selectedBuildingId;
     const draggingFarm = buildingId === "farm-plot";
+    const draggingWall = buildingId === "fence"
+      || buildingId === "fence-gate"
+      || buildingId === "wall-segment"
+      || buildingId === "door";
 
-    if (draggingFarm) {
-      if (input.actions.primaryPressed && hoveredTile) {
-        farmDragStart = hoveredTile;
+    if (draggingWall) {
+      if (input.actions.primaryPressed && hoveredWallEdge) {
+        wallDragStart = hoveredWallEdge;
       }
 
-      if (farmDragStart && input.actions.primaryDown && hoveredTile) {
-        game.updateBuildGhostTiles(createTileRectangle(farmDragStart, hoveredTile));
-      } else if (!farmDragStart) {
+      if (wallDragStart && input.actions.primaryDown && hoveredWallEdge) {
+        game.updateBuildWallGhostEdges(createWallEdgeLine(wallDragStart, hoveredWallEdge));
+      } else if (!wallDragStart) {
+        game.updateBuildWallGhost(hoveredWallEdge);
+      }
+    } else if (draggingFarm) {
+      wallDragStart = null;
+
+      if (input.actions.primaryPressed && hoveredTile) {
+        buildDragStart = hoveredTile;
+      }
+
+      if (buildDragStart && input.actions.primaryDown && hoveredTile) {
+        game.updateBuildGhostTiles(createTileRectangle(buildDragStart, hoveredTile));
+      } else if (!buildDragStart) {
         game.updateBuildGhost(hoveredTile);
       }
     } else {
-      farmDragStart = null;
+      buildDragStart = null;
+      wallDragStart = null;
       game.updateBuildGhost(hoveredTile);
     }
 
@@ -84,10 +104,13 @@ export function createHomesteadApp({ game, hud, onGameOver }: HomesteadAppOption
       game.cancelBuild();
     }
 
-    if (draggingFarm && input.actions.primaryReleased && farmDragStart) {
+    if (draggingWall && input.actions.primaryReleased && wallDragStart) {
       game.confirmBuildPlacement();
-      farmDragStart = null;
-    } else if (!draggingFarm && input.actions.primaryPressed) {
+      wallDragStart = null;
+    } else if (draggingFarm && input.actions.primaryReleased && buildDragStart) {
+      game.confirmBuildPlacement();
+      buildDragStart = null;
+    } else if (!draggingFarm && !draggingWall && input.actions.primaryPressed) {
       const selectedAnimal = !buildingId && game.selectAnimalAt(groundPoint);
 
       if (!selectedAnimal) {
@@ -101,6 +124,7 @@ export function createHomesteadApp({ game, hud, onGameOver }: HomesteadAppOption
         z: movement.z,
       },
       actionPressed: input.actions.actionPressed,
+      demolishPressed: input.actions.demolishPressed,
       sprinting: input.actions.sprintHeld,
     });
 
@@ -124,8 +148,12 @@ export function createHomesteadApp({ game, hud, onGameOver }: HomesteadAppOption
       game.state.player,
     );
     worldLights.sync(scene, game.state.time);
-    updateIsometricCamera(camera, game.state.player, cameraRig);
-    hud.update();
+    updateIsometricCamera(camera, game.state.player, cameraRig, deltaSeconds);
+    hud.update({
+      interaction: getInteractionScreenAnchor(game, camera, renderer.domElement),
+      player: getPlayerScreenAnchor(game, camera, renderer.domElement),
+      playerActionSide: getPlayerActionSide(game, camera, renderer.domElement),
+    });
     renderer.render(scene, camera);
     input.endFrame();
   };
@@ -147,7 +175,11 @@ export function createHomesteadApp({ game, hud, onGameOver }: HomesteadAppOption
     );
     worldLights.sync(scene, game.state.time);
     updateIsometricCamera(camera, game.state.player, cameraRig);
-    hud.update();
+    hud.update({
+      interaction: getInteractionScreenAnchor(game, camera, renderer.domElement),
+      player: getPlayerScreenAnchor(game, camera, renderer.domElement),
+      playerActionSide: getPlayerActionSide(game, camera, renderer.domElement),
+    });
     renderer.render(scene, camera);
   };
 
@@ -215,6 +247,124 @@ function getGroundPoint(
     x: target.x,
     z: target.z,
   };
+}
+
+function getWallEdgeFromGroundPoint(point: { x: number; z: number }): WallEdgePlacement {
+  const tileX = Math.round(point.x);
+  const tileZ = Math.round(point.z);
+  const localX = point.x - tileX;
+  const localZ = point.z - tileZ;
+
+  if (Math.abs(localX) > Math.abs(localZ)) {
+    return {
+      tileX,
+      tileZ,
+      edge: localX >= 0 ? "east" : "west",
+    };
+  }
+
+  return {
+    tileX,
+    tileZ,
+    edge: localZ >= 0 ? "south" : "north",
+  };
+}
+
+function createWallEdgeLine(start: WallEdgePlacement, end: WallEdgePlacement): WallEdgePlacement[] {
+  const edges: WallEdgePlacement[] = [];
+
+  if (start.edge === "north" || start.edge === "south") {
+    const minX = Math.min(start.tileX, end.tileX);
+    const maxX = Math.max(start.tileX, end.tileX);
+
+    for (let tileX = minX; tileX <= maxX; tileX += 1) {
+      edges.push({
+        tileX,
+        tileZ: start.tileZ,
+        edge: start.edge,
+      });
+    }
+
+    return edges;
+  }
+
+  const minZ = Math.min(start.tileZ, end.tileZ);
+  const maxZ = Math.max(start.tileZ, end.tileZ);
+
+  for (let tileZ = minZ; tileZ <= maxZ; tileZ += 1) {
+    edges.push({
+      tileX: start.tileX,
+      tileZ,
+      edge: start.edge,
+    });
+  }
+
+  return edges;
+}
+
+function getInteractionScreenAnchor(
+  game: HomesteadGame,
+  camera: THREE.PerspectiveCamera,
+  canvas: HTMLCanvasElement,
+): { x: number; y: number } | null {
+  const interaction = game.state.activeInteraction;
+
+  if (!interaction || typeof interaction.progressRatio !== "number") {
+    return null;
+  }
+
+  const rect = canvas.getBoundingClientRect();
+  const point = new THREE.Vector3(interaction.position.x, 1.15, interaction.position.z);
+  point.project(camera);
+
+  if (point.z < -1 || point.z > 1) {
+    return null;
+  }
+
+  return {
+    x: rect.left + (point.x * 0.5 + 0.5) * rect.width,
+    y: rect.top + (-point.y * 0.5 + 0.5) * rect.height,
+  };
+}
+
+function getPlayerScreenAnchor(
+  game: HomesteadGame,
+  camera: THREE.PerspectiveCamera,
+  canvas: HTMLCanvasElement,
+): { x: number; y: number } | null {
+  const rect = canvas.getBoundingClientRect();
+  const point = new THREE.Vector3(game.state.player.position.x, 1.35, game.state.player.position.z);
+  point.project(camera);
+
+  if (point.z < -1 || point.z > 1) {
+    return null;
+  }
+
+  return {
+    x: rect.left + (point.x * 0.5 + 0.5) * rect.width,
+    y: rect.top + (-point.y * 0.5 + 0.5) * rect.height,
+  };
+}
+
+function getPlayerActionSide(
+  game: HomesteadGame,
+  camera: THREE.PerspectiveCamera,
+  canvas: HTMLCanvasElement,
+): "left" | "right" {
+  const interaction = game.state.activeInteraction;
+
+  if (!interaction || interaction.kind !== "animal") {
+    return "right";
+  }
+
+  const target = getInteractionScreenAnchor(game, camera, canvas);
+  const player = getPlayerScreenAnchor(game, camera, canvas);
+
+  if (!target || !player) {
+    return "right";
+  }
+
+  return target.x >= player.x ? "left" : "right";
 }
 
 function toCameraRelativeMovement(moveX: number, moveZ: number): { x: number; z: number } {

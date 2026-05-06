@@ -10,7 +10,7 @@ export type BuildingDefinition = {
   cost: BuildingCost;
 };
 
-export const tierOneBuildings: BuildingDefinition[] = [
+export const buildingDefinitions: BuildingDefinition[] = [
   {
     id: "storage-pile",
     name: "Storage Pile",
@@ -32,13 +32,51 @@ export const tierOneBuildings: BuildingDefinition[] = [
     },
   },
   {
-    id: "lean-to",
-    name: "Lean-To",
-    description: "A crude shelter from wind and cold.",
+    id: "workbench",
+    name: "Workbench",
+    description: "Unlocks crafted gear, walls, and gates.",
     tier: 1,
     cost: {
-      wood: 10,
-      stone: 1,
+      wood: 6,
+      stone: 2,
+    },
+  },
+  {
+    id: "fence",
+    name: "Fence",
+    description: "A light edge barrier for corrals and camp boundaries.",
+    tier: 1,
+    cost: {
+      wood: 2,
+    },
+  },
+  {
+    id: "fence-gate",
+    name: "Fence Gate",
+    description: "An openable fence edge for camp entry.",
+    tier: 1,
+    cost: {
+      wood: 3,
+    },
+  },
+  {
+    id: "wall-segment",
+    name: "Shelter Wall",
+    description: "A solid edge wall that can enclose shelter comfort.",
+    tier: 1,
+    cost: {
+      wood: 4,
+      hide: 1,
+    },
+  },
+  {
+    id: "door",
+    name: "Shelter Door",
+    description: "An openable shelter wall entry.",
+    tier: 1,
+    cost: {
+      wood: 4,
+      hide: 1,
     },
   },
   {
@@ -64,6 +102,13 @@ export const tierOneBuildings: BuildingDefinition[] = [
   },
 ];
 
+export const tierOneBuildings = buildingDefinitions.filter(
+  (building) => building.id !== "fence"
+    && building.id !== "fence-gate"
+    && building.id !== "wall-segment"
+    && building.id !== "door",
+);
+
 export function countInventoryItem(inventory: InventoryState, item: InventoryItem): number {
   return inventory.slots.reduce((sum, slot) => {
     if (slot.item !== item) {
@@ -88,7 +133,7 @@ export function canAffordBuildingFromState(state: GameState, cost: BuildingCost)
 }
 
 export function getBuildingDefinition(id: BuildingId): BuildingDefinition {
-  const building = tierOneBuildings.find((candidate) => candidate.id === id);
+  const building = buildingDefinitions.find((candidate) => candidate.id === id);
 
   if (!building) {
     throw new Error(`Unknown building id: ${id}`);

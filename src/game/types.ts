@@ -104,7 +104,7 @@ export type StoneEntity = {
   harvested: boolean;
 };
 
-export type AnimalKind = "rabbit" | "deer";
+export type AnimalKind = "rabbit" | "deer" | "wolf";
 
 export type AnimalEntity = {
   id: string;
@@ -123,6 +123,8 @@ export type AnimalEntity = {
   wanderSeconds: number;
   huntProgress: number;
   huntRequired: number;
+  huntCooldownSeconds: number;
+  attackCooldownSeconds: number;
   harvested: boolean;
 };
 
@@ -147,9 +149,32 @@ export type CampfireStructure = {
   burnDebt: number;
 };
 
-export type LeanToStructure = {
+export type WorkbenchStructure = {
   id: string;
-  kind: "leanTo";
+  kind: "workbench";
+  position: {
+    x: number;
+    z: number;
+  };
+};
+
+export type WallEdge = "north" | "east" | "south" | "west";
+
+export type WallEdgePlacement = {
+  tileX: number;
+  tileZ: number;
+  edge: WallEdge;
+};
+
+export type WallSegmentStructure = {
+  id: string;
+  kind: "wallSegment";
+  barrierKind: "fence" | "wall";
+  tileX: number;
+  tileZ: number;
+  edge: WallEdge;
+  isGate: boolean;
+  open: boolean;
   position: {
     x: number;
     z: number;
@@ -182,9 +207,9 @@ export type RabbitTrapStructure = {
   sprung: boolean;
 };
 
-export type Structure = StockpileStructure | CampfireStructure | LeanToStructure | FarmPlotStructure | RabbitTrapStructure;
+export type Structure = StockpileStructure | CampfireStructure | WorkbenchStructure | WallSegmentStructure | FarmPlotStructure | RabbitTrapStructure;
 
-export type BuildingId = "storage-pile" | "campfire" | "lean-to" | "farm-plot" | "rabbit-trap";
+export type BuildingId = "storage-pile" | "campfire" | "workbench" | "fence" | "fence-gate" | "wall-segment" | "door" | "farm-plot" | "rabbit-trap";
 
 export type BuildModeState = {
   selectedBuildingId: BuildingId | null;
@@ -196,12 +221,16 @@ export type BuildModeState = {
     x: number;
     z: number;
   }>;
+  ghostWallEdge: WallEdgePlacement | null;
+  ghostWallEdges: WallEdgePlacement[];
   canPlace: boolean;
 };
 
+export type WorkbenchRecipeId = "winter-coat" | "fence" | "fence-gate" | "wall-segment" | "door";
+
 export type ActiveInteraction = {
   id: string;
-  kind: "tree" | "berryBush" | "stone" | "stockpile" | "campfire" | "leanTo" | "farmPlot" | "animal" | "rabbitTrap";
+  kind: "tree" | "berryBush" | "stone" | "stockpile" | "campfire" | "workbench" | "wallSegment" | "farmPlot" | "animal" | "rabbitTrap";
   label: string;
   position: {
     x: number;
@@ -209,6 +238,8 @@ export type ActiveInteraction = {
   };
   progressLabel?: string;
   progressRatio?: number;
+  cooldownLabel?: string;
+  cooldownRatio?: number;
 } | null;
 
 export type FeedbackMessage = {
@@ -217,6 +248,12 @@ export type FeedbackMessage = {
   tone: "wood" | "food" | "stone" | "hide" | "warning";
   ageSeconds: number;
   durationSeconds: number;
+};
+
+export type ActivityLogEntry = {
+  id: number;
+  label: string;
+  tone: FeedbackMessage["tone"];
 };
 
 export type WorldState = {
@@ -252,7 +289,14 @@ export type GameState = {
   activeInteraction: ActiveInteraction;
   selectedAnimalId: string | null;
   activeBuffs: {
+    fireWarmth: boolean;
     shelterComfort: boolean;
+    winterCoat: boolean;
   };
+  crafted: {
+    winterCoat: boolean;
+  };
+  workbenchOpen: boolean;
   feedbackMessages: FeedbackMessage[];
+  activityLog: ActivityLogEntry[];
 };

@@ -2,6 +2,7 @@ export type InputActions = {
   moveX: number;
   moveZ: number;
   actionPressed: boolean;
+  demolishPressed: boolean;
   cancelPressed: boolean;
   inventoryTogglePressed: boolean;
   pointer: {
@@ -26,6 +27,7 @@ export function createInputController(): {
     moveX: 0,
     moveZ: 0,
     actionPressed: false,
+    demolishPressed: false,
     cancelPressed: false,
     inventoryTogglePressed: false,
     pointer: {
@@ -42,6 +44,11 @@ export function createInputController(): {
   const handleKeyDown = (event: KeyboardEvent) => {
     if (event.code === "KeyE" && !event.repeat) {
       actions.actionPressed = true;
+      return;
+    }
+
+    if ((event.code === "KeyX" || event.code === "Delete") && !event.repeat) {
+      actions.demolishPressed = true;
       return;
     }
 
@@ -118,6 +125,7 @@ export function createInputController(): {
     actions,
     endFrame() {
       actions.actionPressed = false;
+      actions.demolishPressed = false;
       actions.cancelPressed = false;
       actions.inventoryTogglePressed = false;
       actions.primaryPressed = false;

@@ -1,4 +1,5 @@
 import "./styles.css";
+import { createBackgroundMusic } from "./audio/createBackgroundMusic";
 import { createGame } from "./game/createGame";
 import { createHomesteadApp } from "./render/app/createHomesteadApp";
 import { createHud } from "./ui/hud/createHud";
@@ -11,6 +12,7 @@ if (!root) {
 
 const game = createGame();
 const hud = createHud(game);
+const backgroundMusic = createBackgroundMusic("/audio/etirwer-looped.ogg");
 const startScreen = createGameScreen({
   title: "Homestead",
   eyebrow: "Daybreak on the edge of the woods",
@@ -29,13 +31,26 @@ const app = createHomesteadApp({
   hud,
   onGameOver() {
     app.stop();
+    backgroundMusic.stop();
     gameOverScreen.hidden = false;
   },
 });
 
+const musicToggle = hud.element.querySelector<HTMLButtonElement>("[data-music-toggle]");
+
+if (musicToggle) {
+  syncMusicToggle(musicToggle, backgroundMusic.isMuted());
+  musicToggle.addEventListener("click", () => {
+    backgroundMusic.toggleMuted()
+      .then((muted) => syncMusicToggle(musicToggle, muted))
+      .catch(() => syncMusicToggle(musicToggle, backgroundMusic.isMuted()));
+  });
+}
+
 startScreen.querySelector("button")?.addEventListener("click", () => {
   startScreen.hidden = true;
   app.start();
+  void backgroundMusic.start();
 });
 
 gameOverScreen.querySelector("button")?.addEventListener("click", () => {
@@ -44,6 +59,11 @@ gameOverScreen.querySelector("button")?.addEventListener("click", () => {
 
 root.append(app.canvas, hud.element, startScreen, gameOverScreen);
 app.renderStill();
+
+function syncMusicToggle(button: HTMLButtonElement, muted: boolean): void {
+  button.textContent = muted ? "Music Off" : "Music On";
+  button.setAttribute("aria-pressed", String(!muted));
+}
 
 function createGameScreen(options: {
   title: string;

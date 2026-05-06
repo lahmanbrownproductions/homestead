@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import type { ActiveInteraction, AnimalEntity, BerryBushEntity, CampfireStructure, FarmPlotStructure, LeanToStructure, PlayerState, RabbitTrapStructure, StockpileStructure, StoneEntity, Structure, TimeState, TreeEntity, WorldState } from "../../game/types";
+import type { ActiveInteraction, AnimalEntity, BerryBushEntity, CampfireStructure, FarmPlotStructure, PlayerState, RabbitTrapStructure, StockpileStructure, StoneEntity, Structure, TimeState, TreeEntity, WallEdgePlacement, WallSegmentStructure, WorkbenchStructure, WorldState } from "../../game/types";
 import type { WorldMaterials } from "../materials/worldMaterials";
 
 export type WorldView = {
@@ -10,6 +10,8 @@ export type WorldView = {
     buildMode: {
       ghostTile: { x: number; z: number } | null;
       ghostTiles: Array<{ x: number; z: number }>;
+      ghostWallEdge: WallEdgePlacement | null;
+      ghostWallEdges: WallEdgePlacement[];
       canPlace: boolean;
     },
     interaction: ActiveInteraction,
@@ -144,6 +146,26 @@ export function createWorld(world: WorldState, structures: Structure[], material
             syncRabbitTrap(rabbitTrapView, structure);
           }
         }
+
+        if (structure.kind === "wallSegment") {
+          const wallSegment = structureGroups.get(structure.id);
+
+          if (wallSegment) {
+            syncWallSegment(wallSegment, structure);
+          }
+        }
+      }
+
+      for (const [structureId, structureGroup] of structureGroups) {
+        if (nextStructures.some((structure) => structure.id === structureId)) {
+          continue;
+        }
+
+        group.remove(structureGroup);
+        structureGroups.delete(structureId);
+        campfireViews.delete(structureId);
+        farmPlotViews.delete(structureId);
+        rabbitTrapViews.delete(structureId);
       }
 
       tileGrid.visible = Boolean(buildMode.ghostTile);
@@ -347,10 +369,16 @@ function addStructureView(
     parent.add(campfireView.group);
   }
 
-  if (structure.kind === "leanTo") {
-    const leanTo = createLeanTo(structure, materials);
-    structureGroups.set(structure.id, leanTo);
-    parent.add(leanTo);
+  if (structure.kind === "workbench") {
+    const workbench = createWorkbench(structure, materials);
+    structureGroups.set(structure.id, workbench);
+    parent.add(workbench);
+  }
+
+  if (structure.kind === "wallSegment") {
+    const wallSegment = createWallSegment(structure, materials);
+    structureGroups.set(structure.id, wallSegment);
+    parent.add(wallSegment);
   }
 
   if (structure.kind === "farmPlot") {
@@ -687,7 +715,15 @@ function createStone(stone: StoneEntity, materials: WorldMaterials): THREE.Group
 }
 
 function createAnimal(animal: AnimalEntity, materials: WorldMaterials): THREE.Group {
-  return animal.kind === "rabbit" ? createRabbit(animal, materials) : createDeer(animal, materials);
+  if (animal.kind === "rabbit") {
+    return createRabbit(animal, materials);
+  }
+
+  if (animal.kind === "deer") {
+    return createDeer(animal, materials);
+  }
+
+  return createWolf(animal, materials);
 }
 
 function createRabbit(rabbit: AnimalEntity, materials: WorldMaterials): THREE.Group {
@@ -756,6 +792,58 @@ function createDeer(deer: AnimalEntity, materials: WorldMaterials): THREE.Group 
   return group;
 }
 
+function createWolf(wolf: AnimalEntity, materials: WorldMaterials): THREE.Group {
+  const group = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.28, 0.74), materials.wolfFur);
+  const chest = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.14, 0.28), materials.wolfBelly);
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 0.24, 6), materials.wolfFur);
+  const head = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.18, 0.28), materials.wolfFur);
+  const muzzle = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.09, 0.2), materials.wolfBelly);
+  const tail = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.065, 0.44, 6), materials.wolfFur);
+
+  body.position.set(0, 0.42, 0);
+  chest.position.set(0, 0.38, 0.22);
+  neck.position.set(0, 0.55, 0.34);
+  neck.rotation.x = -0.7;
+  head.position.set(0, 0.62, 0.52);
+  muzzle.position.set(0, 0.59, 0.7);
+  tail.position.set(0, 0.48, -0.46);
+  tail.rotation.x = 1.08;
+  group.add(body, chest, neck, head, muzzle, tail);
+
+  for (const x of [-0.12, 0.12]) {
+    const ear = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.16, 4), materials.wolfFur);
+    ear.position.set(x, 0.78, 0.5);
+    ear.rotation.x = -0.18;
+    group.add(ear);
+  }
+
+  for (const x of [-0.065, 0.065]) {
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.018, 6, 4), materials.wolfEye);
+    eye.position.set(x, 0.64, 0.665);
+    group.add(eye);
+  }
+
+  for (const x of [-0.13, 0.13]) {
+    for (const z of [-0.24, 0.24]) {
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.045, 0.42, 5), materials.wolfFur);
+      leg.position.set(x, 0.21, z);
+      leg.castShadow = true;
+      group.add(leg);
+    }
+  }
+
+  for (const child of group.children) {
+    if (child instanceof THREE.Mesh) {
+      child.castShadow = true;
+    }
+  }
+
+  group.position.set(wolf.position.x, 0, wolf.position.z);
+  group.rotation.y = wolf.facingRadians;
+  return group;
+}
+
 function createStockpile(stockpile: StockpileStructure, materials: WorldMaterials): THREE.Group {
   const group = new THREE.Group();
   const base = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.12, 1), materials.stockpileWood);
@@ -774,6 +862,43 @@ function createStockpile(stockpile: StockpileStructure, materials: WorldMaterial
   }
 
   group.position.set(stockpile.position.x, 0, stockpile.position.z);
+  return group;
+}
+
+function createWorkbench(workbench: WorkbenchStructure, materials: WorldMaterials): THREE.Group {
+  const group = new THREE.Group();
+  const top = new THREE.Mesh(new THREE.BoxGeometry(1.35, 0.16, 0.72), materials.workbenchTop);
+  const shelf = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.08, 0.52), materials.workbenchWood);
+
+  top.position.y = 0.62;
+  shelf.position.y = 0.34;
+  top.castShadow = true;
+  top.receiveShadow = true;
+  shelf.castShadow = true;
+  shelf.receiveShadow = true;
+  group.add(top, shelf);
+
+  for (const x of [-0.52, 0.52]) {
+    for (const z of [-0.25, 0.25]) {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.58, 0.12), materials.workbenchWood);
+      leg.position.set(x, 0.29, z);
+      leg.castShadow = true;
+      group.add(leg);
+    }
+  }
+
+  const tool = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.04, 0.08), materials.gateIron);
+  const hide = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.035, 0.26), materials.shelterHide);
+  tool.position.set(-0.24, 0.73, -0.12);
+  tool.rotation.y = 0.45;
+  hide.position.set(0.26, 0.73, 0.08);
+  hide.rotation.y = -0.25;
+  tool.castShadow = true;
+  hide.castShadow = true;
+  group.add(tool, hide);
+
+  group.position.set(workbench.position.x, 0, workbench.position.z);
+  group.rotation.y = Math.PI / 2;
   return group;
 }
 
@@ -996,23 +1121,34 @@ function syncBuildGhost(
   buildMode: {
     ghostTile: { x: number; z: number } | null;
     ghostTiles: Array<{ x: number; z: number }>;
+    ghostWallEdge: WallEdgePlacement | null;
+    ghostWallEdges: WallEdgePlacement[];
     canPlace: boolean;
   },
   materials: WorldMaterials,
 ): void {
-  const tiles = buildMode.ghostTiles.length > 0
+  const wallEdges = buildMode.ghostWallEdges.length > 0
+    ? buildMode.ghostWallEdges
+    : buildMode.ghostWallEdge
+      ? [buildMode.ghostWallEdge]
+      : [];
+  const tiles = wallEdges.length > 0
+    ? []
+    : buildMode.ghostTiles.length > 0
     ? buildMode.ghostTiles
     : buildMode.ghostTile
       ? [buildMode.ghostTile]
       : [];
 
-  if (tiles.length === 0) {
+  if (tiles.length === 0 && wallEdges.length === 0) {
     ghost.group.visible = false;
     return;
   }
 
-  while (ghost.cells.length < tiles.length) {
-    const cell = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.05, 0.96), materials.ghostValid);
+  const cellCount = Math.max(tiles.length, wallEdges.length);
+
+  while (ghost.cells.length < cellCount) {
+    const cell = new THREE.Mesh(new THREE.BoxGeometry(1, 0.05, 1), materials.ghostValid);
     cell.position.y = 0.08;
     ghost.cells.push(cell);
     ghost.group.add(cell);
@@ -1022,38 +1158,201 @@ function syncBuildGhost(
 
   ghost.cells.forEach((cell, index) => {
     const tile = tiles[index];
-    cell.visible = Boolean(tile);
+    const wallEdge = wallEdges[index];
+    cell.visible = Boolean(tile || wallEdge);
     cell.material = buildMode.canPlace ? materials.ghostValid : materials.ghostInvalid;
 
     if (tile) {
+      cell.scale.set(0.96, 1, 0.96);
+      cell.rotation.y = 0;
       cell.position.x = tile.x;
       cell.position.z = tile.z;
+    }
+
+    if (wallEdge) {
+      const position = getWallEdgePosition(wallEdge);
+      const horizontal = wallEdge.edge === "north" || wallEdge.edge === "south";
+      cell.scale.set(horizontal ? 0.96 : 0.1, 1, horizontal ? 0.1 : 0.96);
+      cell.rotation.y = 0;
+      cell.position.x = position.x;
+      cell.position.z = position.z;
     }
   });
 }
 
-function createLeanTo(leanTo: LeanToStructure, materials: WorldMaterials): THREE.Group {
+function createWallSegment(wallSegment: WallSegmentStructure, materials: WorldMaterials): THREE.Group {
   const group = new THREE.Group();
-  const backPost = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 1.35, 6), materials.shelterWood);
-  const frontPostA = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 0.9, 6), materials.shelterWood);
-  const frontPostB = frontPostA.clone();
-  const roof = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.12, 1.15), materials.shelterHide);
+  const horizontal = wallSegment.edge === "north" || wallSegment.edge === "south";
+  const isShelterWall = wallSegment.barrierKind === "wall";
+  const wallLength = 0.92;
+  const hingeSign = wallSegment.edge === "west" || wallSegment.edge === "south" ? -1 : 1;
+  const postPositions = horizontal
+    ? [
+      [-wallLength / 2, 0],
+      [wallLength / 2, 0],
+    ]
+    : [
+      [0, -wallLength / 2],
+      [0, wallLength / 2],
+    ];
 
-  backPost.position.set(-0.58, 0.68, 0);
-  frontPostA.position.set(0.55, 0.45, -0.42);
-  frontPostB.position.set(0.55, 0.45, 0.42);
-  roof.position.set(0, 0.95, 0);
-  roof.rotation.z = -0.42;
-  backPost.castShadow = true;
-  frontPostA.castShadow = true;
-  frontPostB.castShadow = true;
-  roof.castShadow = true;
-  roof.receiveShadow = true;
+  for (const [x, z] of postPositions) {
+    const post = new THREE.Mesh(
+      new THREE.CylinderGeometry(
+        isShelterWall ? 0.07 : 0.045,
+        isShelterWall ? 0.09 : wallSegment.isGate ? 0.075 : 0.065,
+        isShelterWall ? 1.36 : wallSegment.isGate ? 1.08 : 0.98,
+        6,
+      ),
+      isShelterWall ? materials.shelterWallWood : wallSegment.isGate ? materials.gateWood : materials.shelterWood,
+    );
+    post.position.set(x, isShelterWall ? 0.68 : wallSegment.isGate ? 0.54 : 0.525, z);
+    post.castShadow = true;
+    group.add(post);
+  }
 
-  group.add(backPost, frontPostA, frontPostB, roof);
-  group.position.set(leanTo.position.x, 0, leanTo.position.z);
-  group.rotation.y = Math.PI / 2;
+  const panel = new THREE.Group();
+
+  if (isShelterWall) {
+    const panelLength = wallSegment.isGate ? 0.72 : wallLength;
+    const panelBody = new THREE.Mesh(
+      horizontal
+        ? new THREE.BoxGeometry(panelLength, 0.82, 0.1)
+        : new THREE.BoxGeometry(0.1, 0.82, panelLength),
+      wallSegment.isGate ? materials.shelterWallWood : materials.shelterWallPanel,
+    );
+    const cap = new THREE.Mesh(
+      horizontal
+        ? new THREE.BoxGeometry(panelLength + 0.08, 0.09, 0.14)
+        : new THREE.BoxGeometry(0.14, 0.09, panelLength + 0.08),
+      materials.shelterWallWood,
+    );
+
+    panelBody.position.set(
+      wallSegment.isGate && horizontal ? hingeSign * 0.36 : 0,
+      0.62,
+      wallSegment.isGate && !horizontal ? hingeSign * 0.36 : 0,
+    );
+    cap.position.set(
+      wallSegment.isGate && horizontal ? hingeSign * 0.36 : 0,
+      1.06,
+      wallSegment.isGate && !horizontal ? hingeSign * 0.36 : 0,
+    );
+    panelBody.castShadow = true;
+    panelBody.receiveShadow = true;
+    cap.castShadow = true;
+    cap.receiveShadow = true;
+    panel.add(panelBody, cap);
+
+    if (wallSegment.isGate) {
+      const handle = new THREE.Mesh(
+        horizontal
+          ? new THREE.BoxGeometry(0.08, 0.12, 0.14)
+          : new THREE.BoxGeometry(0.14, 0.12, 0.08),
+        materials.gateIron,
+      );
+      handle.position.set(horizontal ? hingeSign * 0.68 : 0, 0.64, horizontal ? 0 : hingeSign * 0.68);
+      handle.castShadow = true;
+      panel.add(handle);
+    }
+  } else {
+    const railMaterial = wallSegment.isGate ? materials.gateWood : materials.shelterWood;
+
+    for (let index = 0; index < 3; index += 1) {
+      const rail = new THREE.Mesh(
+        horizontal
+          ? new THREE.BoxGeometry(wallSegment.isGate ? 0.76 : wallLength, 0.07, 0.07)
+          : new THREE.BoxGeometry(0.07, 0.07, wallSegment.isGate ? 0.76 : wallLength),
+        railMaterial,
+      );
+      const y = 0.28 + index * 0.25;
+
+      if (wallSegment.isGate) {
+        rail.position.set(
+          horizontal ? hingeSign * 0.38 : 0,
+          y,
+          horizontal ? 0 : hingeSign * 0.38,
+        );
+      } else {
+        rail.position.set(0, y, 0);
+      }
+
+      rail.castShadow = true;
+      rail.receiveShadow = true;
+      panel.add(rail);
+    }
+  }
+
+  if (wallSegment.isGate && !isShelterWall) {
+    const brace = new THREE.Mesh(
+      horizontal
+        ? new THREE.BoxGeometry(0.82, 0.055, 0.055)
+        : new THREE.BoxGeometry(0.055, 0.055, 0.82),
+      materials.gateWood,
+    );
+    const latch = new THREE.Mesh(
+      horizontal
+        ? new THREE.BoxGeometry(0.1, 0.08, 0.12)
+        : new THREE.BoxGeometry(0.12, 0.08, 0.1),
+      materials.gateIron,
+    );
+
+    brace.position.set(horizontal ? hingeSign * 0.38 : 0, 0.52, horizontal ? 0 : hingeSign * 0.38);
+    brace.rotation[horizontal ? "z" : "x"] = -hingeSign * 0.5;
+    brace.castShadow = true;
+    brace.receiveShadow = true;
+
+    latch.position.set(horizontal ? hingeSign * 0.78 : 0, 0.55, horizontal ? 0 : hingeSign * 0.78);
+    latch.castShadow = true;
+    panel.add(brace, latch);
+  }
+
+  group.add(panel);
+  group.userData.gatePanel = panel;
+  group.userData.horizontal = horizontal;
+  group.userData.hingeSign = hingeSign;
+  group.position.set(wallSegment.position.x, 0, wallSegment.position.z);
+  syncWallSegment(group, wallSegment);
   return group;
+}
+
+function syncWallSegment(group: THREE.Group, wallSegment: WallSegmentStructure): void {
+  const panel = group.userData.gatePanel instanceof THREE.Group
+    ? group.userData.gatePanel
+    : null;
+
+  if (!panel) {
+    return;
+  }
+
+  if (!wallSegment.isGate) {
+    panel.visible = true;
+    panel.rotation.y = 0;
+    panel.position.set(0, 0, 0);
+    return;
+  }
+
+  const horizontal = group.userData.horizontal === true;
+  const hingeSign = typeof group.userData.hingeSign === "number" ? group.userData.hingeSign : 1;
+  panel.visible = true;
+  panel.position.set(horizontal ? -hingeSign * 0.46 : 0, 0, horizontal ? 0 : -hingeSign * 0.46);
+  panel.rotation.y = wallSegment.open ? -hingeSign * Math.PI / 2.35 : 0;
+}
+
+function getWallEdgePosition(edge: Pick<WallEdgePlacement, "tileX" | "tileZ" | "edge">): { x: number; z: number } {
+  if (edge.edge === "north") {
+    return { x: edge.tileX, z: edge.tileZ - 0.5 };
+  }
+
+  if (edge.edge === "south") {
+    return { x: edge.tileX, z: edge.tileZ + 0.5 };
+  }
+
+  if (edge.edge === "east") {
+    return { x: edge.tileX + 0.5, z: edge.tileZ };
+  }
+
+  return { x: edge.tileX - 0.5, z: edge.tileZ };
 }
 
 type InteractionMarker = {

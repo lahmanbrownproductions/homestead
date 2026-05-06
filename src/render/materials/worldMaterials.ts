@@ -68,6 +68,17 @@ export function createWorldMaterials() {
       color: "#d2c1a3",
       roughness: 0.92,
     }),
+    wolfFur: new THREE.MeshStandardMaterial({
+      color: "#4d5553",
+      roughness: 0.9,
+    }),
+    wolfBelly: new THREE.MeshStandardMaterial({
+      color: "#9a9b8f",
+      roughness: 0.92,
+    }),
+    wolfEye: new THREE.MeshBasicMaterial({
+      color: "#ffcf5d",
+    }),
     stone: new THREE.MeshStandardMaterial({
       color: "#7e8581",
       roughness: 0.92,
@@ -96,6 +107,14 @@ export function createWorldMaterials() {
       color: "#6b4a2d",
       roughness: 0.9,
     }),
+    workbenchWood: new THREE.MeshStandardMaterial({
+      color: "#725033",
+      roughness: 0.88,
+    }),
+    workbenchTop: new THREE.MeshStandardMaterial({
+      color: "#9a7548",
+      roughness: 0.82,
+    }),
     trapWood: new THREE.MeshStandardMaterial({
       color: "#5a3c24",
       roughness: 0.92,
@@ -107,6 +126,23 @@ export function createWorldMaterials() {
     shelterWood: new THREE.MeshStandardMaterial({
       color: "#705134",
       roughness: 0.86,
+    }),
+    shelterWallWood: new THREE.MeshStandardMaterial({
+      color: "#5c422b",
+      roughness: 0.9,
+    }),
+    shelterWallPanel: new THREE.MeshStandardMaterial({
+      color: "#9a8a69",
+      roughness: 0.94,
+    }),
+    gateWood: new THREE.MeshStandardMaterial({
+      color: "#8a5d35",
+      roughness: 0.84,
+    }),
+    gateIron: new THREE.MeshStandardMaterial({
+      color: "#2f302b",
+      roughness: 0.72,
+      metalness: 0.18,
     }),
     shelterHide: new THREE.MeshStandardMaterial({
       color: "#8c8064",
