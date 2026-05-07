@@ -159,6 +159,9 @@ type WeatherView = {
   snow: THREE.Points;
   rainMaterial: THREE.PointsMaterial;
   snowMaterial: THREE.PointsMaterial;
+  rainFallOffset: number;
+  snowFallOffset: number;
+  lastSyncSeconds: number | null;
 };
 
 const seasonPalettes = {
@@ -286,6 +289,9 @@ function createWeatherView(): WeatherView {
     snow,
     rainMaterial,
     snowMaterial,
+    rainFallOffset: 0,
+    snowFallOffset: 0,
+    lastSyncSeconds: null,
   };
 }
 
@@ -318,9 +324,20 @@ function syncWeatherView(view: WeatherView, time: TimeState, player: PlayerState
   view.snowMaterial.opacity = snowActive ? 0.28 + time.weather.intensity * 0.48 : 0;
 
   const now = performance.now() * 0.001;
-  view.rain.position.y = -((now * (5.8 + time.weather.intensity * 4.2)) % 7);
+  const deltaSeconds = view.lastSyncSeconds === null ? 0 : THREE.MathUtils.clamp(now - view.lastSyncSeconds, 0, 0.1);
+  view.lastSyncSeconds = now;
+
+  if (rainActive) {
+    view.rainFallOffset = (view.rainFallOffset + deltaSeconds * (5.8 + time.weather.intensity * 4.2)) % 7;
+  }
+
+  if (snowActive) {
+    view.snowFallOffset = (view.snowFallOffset + deltaSeconds * (0.9 + time.weather.intensity * 1.2)) % 5;
+  }
+
+  view.rain.position.y = -view.rainFallOffset;
   view.rain.position.x = -time.weather.intensity * 1.2;
-  view.snow.position.y = -((now * (0.9 + time.weather.intensity * 1.2)) % 5);
+  view.snow.position.y = -view.snowFallOffset;
   view.snow.position.x = Math.sin(now * 0.8) * (0.5 + time.weather.intensity);
   view.snow.rotation.y = Math.sin(now * 0.32) * 0.12;
 }
